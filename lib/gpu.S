@@ -558,6 +558,15 @@ Lenc_unbound:
     .globl  _gpu_commit_wait
     .p2align 2
 _gpu_commit_wait:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    bl      _gpu_commit
+    ldp     x29, x30, [sp], #16
+    b       _gpu_wait
+
+    .globl  _gpu_commit
+    .p2align 2
+_gpu_commit:
     stp     x29, x30, [sp, #-32]!
     mov     x29, sp
     str     x19, [sp, #16]
@@ -566,6 +575,17 @@ _gpu_commit_wait:
     msg     S_END
     ldr     x0, [x19, #G_CB]
     msg     S_COMMIT
+    ldr     x19, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+    .globl  _gpu_wait
+    .p2align 2
+_gpu_wait:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    str     x19, [sp, #16]
+    load_address x19, gpu_state
     ldr     x0, [x19, #G_CB]
     msg     S_WAIT
     ldr     x0, [x19, #G_CB]
