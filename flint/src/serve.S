@@ -471,7 +471,7 @@ Lparse:
     mov     x24, #0
     mov     x22, #0
     ldr     x21, [x28, #S_KEPT_N]
-    cbz     x21, Lstart
+    cbz     x21, Lcase2
     cmp     x25, x21
     b.lo    Lcase2
     adr_of  x0, newids
@@ -685,10 +685,13 @@ Lstop0:
 Lcancel_pre:
     bl      now_ns
     str     x0, [x28, #S_T1]
-Lcancel:
     str     xzr, [x28, #S_KEPT_N]
-    str     xzr, [x28, #S_KEPT_PROMPT]
     str     xzr, [x28, #S_CACHE_N]
+    ldr     x8, [x28, #S_KEPT_PROMPT]
+    cmp     x22, x8
+    csel    x8, x8, xzr, hs
+    str     x8, [x28, #S_KEPT_PROMPT]
+Lcancel:
     mov     x8, #-1
     str     x8, [x28, #S_STOP]
 Lend:
