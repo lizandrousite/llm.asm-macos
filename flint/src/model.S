@@ -945,11 +945,20 @@ Lblen_cpu:
     bl      gb_stamp
 .endm
 
-.macro gwait idx
+.macro gcommit
     gstamp  GP_ENCODE
-    bl      _gpu_commit_wait
+    bl      _gpu_commit
+.endm
+
+.macro gsync idx
+    bl      _gpu_wait
     cbnz    w0, gpu_fail
     gstamp  \idx
+.endm
+
+.macro gwait idx
+    gcommit
+    gsync   \idx
 .endm
 
 .macro gmm wofs, xb, xs, ob, os, rows, indim
@@ -1418,12 +1427,13 @@ Lg_layer:
     bl      _gpu_begin
     bl      gb_attn
     gwait   GP_ATTN
+    bl      _gpu_begin
+    gmm     LR_O_W, GB_ATT, Q_DIM, GB_H, DIM, DIM, Q_DIM
+    gcommit
     mov     x1, x20
     prun    gb_store_job, x22
     gstamp  GP_STORE
-    bl      _gpu_begin
-    gmm     LR_O_W, GB_ATT, Q_DIM, GB_H, DIM, DIM, Q_DIM
-    gwait   GP_O
+    gsync   GP_O
     mov     x1, x20
     prun    gb_ffn_job, x22
     gstamp  GP_FFN
@@ -1450,12 +1460,17 @@ Lg_moe:
     bl      _gpu_router
     cbnz    w0, gpu_fail
     gwait   GP_FFN
+    bl      _gpu_begin
+    gmm     LR_SH_GATE_W, GB_H, DIM, GB_SA, SHARED_DIM, SHARED_DIM, DIM
+    gmm     LR_SH_UP_W, GB_H, DIM, GB_SB, SHARED_DIM, SHARED_DIM, DIM
+    gcommit
     mov     x1, x20
     prun    gb_top_job, x22
     gstamp  GP_FFN
     bl      gb_group
     prun    gb_gather_job, x22
     gstamp  GP_GROUP
+    gsync   GP_GATE_UP
     bl      _gpu_begin
     mov     x23, #0
 Lg_up:
@@ -1466,13 +1481,13 @@ Lg_up_next:
     add     x23, x23, #1
     cmp     x23, #N_EXPERTS
     b.lo    Lg_up
-    gmm     LR_SH_GATE_W, GB_H, DIM, GB_SA, SHARED_DIM, SHARED_DIM, DIM
-    gmm     LR_SH_UP_W, GB_H, DIM, GB_SB, SHARED_DIM, SHARED_DIM, DIM
-    gwait   GP_GATE_UP
+    gcommit
+    gsilu   GB_SA, GB_SB, SHARED_DIM, x22
+    gstamp  GP_SILU
+    gsync   GP_GATE_UP
     mov     x9, #TOP_EXPERTS
     mul     x11, x22, x9
     gsilu   GB_EA, GB_EB, EXPERT_DIM, x11
-    gsilu   GB_SA, GB_SB, SHARED_DIM, x22
     gstamp  GP_SILU
     bl      _gpu_begin
     mov     x23, #0
