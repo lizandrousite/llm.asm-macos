@@ -16,7 +16,7 @@ The key/value cache in fp16 gives a layer-48 residual error of 1.9e-2 against th
 
 One int8 per activation group, of 64 or of 32 inputs, kept logit cosine near 0.99998, but greedy output split at the 2nd token. Dropped.
 
-Two int8 parts per input, the rounded value and its residual scaled by 254 (about 15 bits), with 8 `usdot` per row per group (`matmul4_prep`, `matmul4_rows` in `src/matmul4.S`): one thread went from 3.3 to 20.8 GB/s and decode from 19.1 to 31.8 tok/s in Low Power mode; a later pass reached 31.5 GB/s. Kept.
+Two int8 parts per input, the rounded value and its residual scaled by 254 (about 15 bits), with 8 `usdot` per row per group (`matmul4_prep`, `matmul4_rows` in `../lib/matmul4.S`): one thread went from 3.3 to 20.8 GB/s and decode from 19.1 to 31.8 tok/s in Low Power mode; a later pass reached 31.5 GB/s. Kept.
 
 ## Power mode and thread count
 
@@ -29,7 +29,7 @@ At about 100 tok/s, 10.5 ms per token: expert gate+up 27%, q/k/v projections 15%
 ## Thread pool
 
 - Job chunks of 4 rows changed nothing; 64 were slower. Dropped.
-- Each grab takes a quarter of the remaining range, by the owner or a thief (`src/threads.S`): decode 102.6 to 106.9 tok/s, prefill 99.7 to 104.0 tok/s, pool wait 0.84 to 0.45 ms per token. Kept. An eighth instead of a quarter was slower (104.0 tok/s).
+- Each grab takes a quarter of the remaining range, by the owner or a thief (`../lib/threads.S`): decode 102.6 to 106.9 tok/s, prefill 99.7 to 104.0 tok/s, pool wait 0.84 to 0.45 ms per token. Kept. An eighth instead of a quarter was slower (104.0 tok/s).
 
 ## Output head only for the last prompt token
 
@@ -38,7 +38,7 @@ Final norm and output head run only for the last prompt token: prefill 102.7 to 
 ## Attention
 
 - `fmlal` (fp16 multiply, fp32 accumulate) failed the 1e-5 test tolerance. Dropped.
-- One pass over the 8 query heads of a key/value head, the key range split into min(10, ceil(n/64)) blocks, partial softmax results merged online (`attn_block`, `attn_merge` in `src/attn.S`): decode 106.1 to 110.1 tok/s at 300 tokens of context and 106.6 to 117.6 tok/s at 2000; attention 1.07 to 0.64 ms per token. Layer-48 error 1.93e-2 to 2.23e-2, within the 1.95e-2 to 3.4e-2 spread of summation order alone. Kept.
+- One pass over the 8 query heads of a key/value head, the key range split into min(10, ceil(n/64)) blocks, partial softmax results merged online (`attn_block`, `attn_merge` in `../lib/attn.S`): decode 106.1 to 110.1 tok/s at 300 tokens of context and 106.6 to 117.6 tok/s at 2000; attention 1.07 to 0.64 ms per token. Layer-48 error 1.93e-2 to 2.23e-2, within the 1.95e-2 to 3.4e-2 spread of summation order alone. Kept.
 - 64-key tiles lowered cosine to 0.999971. Dropped.
 
 ## Batched kernel
@@ -56,3 +56,7 @@ Prompts processed in blocks of 8 tokens (`MAX_BLOCK` in `src/defs.h`) with batch
 - A pool round trip costs 0.45 us, at most 0.25% of a token; not worth removing.
 
 Decode on the CPU is now close to its limit, about 115 tok/s.
+
+## Shared kernel library
+
+The model-independent kernels (matrix products, attention, vector math, sampling, thread pool, Metal host, tokenizer) moved from `src/` into `../lib/` and are linked as a static library. No speed change; 24 unit tests in `../lib/tests/`. Kept.

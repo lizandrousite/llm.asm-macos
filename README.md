@@ -33,6 +33,8 @@ Flint, 10 threads, 2026-12-02:
 
 **Flint, CPU and GPU.** Code under `flint/`: the engine, a dependency-free Node server and an opencode config. Weights come straight from the MLX safetensors shards; the GPU takes prompts, the CPU decodes. Details: [flint/README.md](flint/README.md).
 
+**Shared kernels.** `lib/` holds the model-independent kernels (matrix products, attention, sampling, thread pool, Metal host, tokenizer) that Flint links as a static library; see [Adding another model](flint/README.md#adding-another-model).
+
 ## Quick start
 
 Both need an Apple Silicon Mac with the Command Line Tools. Qwen3, from the repository root:
