@@ -95,6 +95,7 @@ fmt_e:      .asciz "E %ld %ld %ld %ld %ld %ld\n"
 fmt_bad:    .asciz "X bad request line\n"
 fmt_long:   .asciz "X prompt does not fit the context\n"
 fmt_empty:  .asciz "X empty prompt\n"
+fmt_nosnap: .asciz "[asm-llm] serve: cannot map the snapshot region\n"
 
     .text
 
@@ -350,6 +351,14 @@ _serve_main:
     mov     w4, #-1
     mov     x5, #0
     bl      _mmap
+    cmn     x0, #1
+    b.ne    Lsnap_ok
+    mov     w0, #FD_STDERR
+    adr_of  x1, fmt_nosnap
+    bl      _dprintf
+    mov     w0, #1
+    bl      _exit
+Lsnap_ok:
     str     x0, [x28, #S_SNAP]
     adr_of  x0, warm_mutex
     mov     x1, #0

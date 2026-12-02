@@ -948,6 +948,7 @@ Lblen_cpu:
 .macro gwait idx
     gstamp  GP_ENCODE
     bl      _gpu_commit_wait
+    cbnz    w0, gpu_fail
     gstamp  \idx
 .endm
 
@@ -962,6 +963,7 @@ Lblen_cpu:
     mov     x8, #\indim
     stp     x8, x22, [sp]
     bl      _gpu_matmul4
+    cbnz    w0, gpu_fail
 .endm
 
 .macro gexp wofs, xb, xsh, xs, ob, osh, os, rows, indim
@@ -980,6 +982,7 @@ Lblen_cpu:
     mov     x8, #\indim
     stp     x8, x25, [sp]
     bl      _gpu_matmul4
+    cbnz    w0, gpu_fail
 .endm
 
 .macro expert_span skip
@@ -1147,6 +1150,7 @@ Lgat_args:
     ldr     x5, [x19, #GB_ATT]
     mov     x7, #N_KV_HEADS
     bl      _gpu_attn
+    cbnz    w0, gpu_fail
     ldp     x29, x30, [sp], #16
     ret
 
@@ -1444,6 +1448,7 @@ Lg_moe:
     mov     x4, #N_EXPERTS
     mov     x5, #DIM
     bl      _gpu_router
+    cbnz    w0, gpu_fail
     gwait   GP_FFN
     mov     x1, x20
     prun    gb_top_job, x22
@@ -1511,7 +1516,17 @@ Lg_ret:
     add     sp, sp, #96
     ret
 
+    .p2align 4
+gpu_fail:
+    mov     w0, #FD_STDERR
+    load_address x1, msg_gpu_fail
+    bl      _dprintf
+    mov     w0, #1
+    bl      _exit
+
     .section __TEXT,__cstring,cstring_literals
+msg_gpu_fail:
+    .asciz  "[asm-llm] gpu: dispatch failed\n"
 msg_gpu_nomem:
     .asciz  "[asm-llm] gpu: disabled, cannot allocate the GPU block buffers\n"
 

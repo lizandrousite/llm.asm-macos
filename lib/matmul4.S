@@ -323,6 +323,8 @@ Lqp_done:
 _matmul4_rows:
     cmp     x5, x6
     b.ge    Lq_ret
+    lsr     x8, x7, #(GROUP_SHIFT + CHUNK_SHIFT)
+    cbz     x8, Lq_ret
     stp     x29, x30, [sp, #-FRAME]!
     mov     x29, sp
     stp     x19, x20, [sp, #16]
@@ -419,6 +421,8 @@ _matmul4_rows_batch:
     ldr     x10, [sp, #16]
     cmp     x7, x8
     b.ge    Lb_ret
+    lsr     x11, x9, #(GROUP_SHIFT + 1)
+    cbz     x11, Lb_ret
     cmp     x10, #1
     b.lt    Lb_ret
     b.gt    Lb_batch

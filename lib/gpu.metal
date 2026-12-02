@@ -206,7 +206,8 @@ kernel void attn(device const float *Q [[buffer(0)]], device const half *KB [[bu
     for (uint i = 0; i < 16; i++) mo[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
     uint r = lane / 4, c0 = (lane % 4) * CL;
     float m = NEG, l = 0;
-    for (uint j0 = tlo; j0 <= thi; j0 += AK) {
+    for (uint jb = 0, nj = thi < tlo ? 0 : (thi - tlo) / AK + 1; jb < nj; jb++) {
+        uint j0 = tlo + jb * AK;
         bool on = live && lo < j0 + AK && hi >= j0;
         tile(kv, kb, kc, j0, thi, a.L, t);
         threadgroup_barrier(mem_flags::mem_threadgroup);
