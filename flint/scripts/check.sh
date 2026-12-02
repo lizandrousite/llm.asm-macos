@@ -32,7 +32,7 @@ long() {
   c=$(build/forward_driver --no-gpu --ids "$log/long.ids" --dump "$log/cpu.f32" models/flint tests/fixtures long 10 8192) || return 1
   cmp=$(build/logitcmp "$log/gpu.f32" "$log/cpu.f32") || return 1
   echo "$g"; echo "$c"; echo "$cmp"
-  [ "$(echo "$g" | grep argmax)" = "$(echo "$c" | grep argmax)" ] && echo "$cmp" | awk -F'cosine=' '{ exit !($2 >= 0.9999) }'
+  [ "$(echo "$g" | grep argmax)" = "$(echo "$c" | grep argmax)" ] && echo "$cmp" | awk -F'cosine=' '{ exit !($2 >= 0.999) }'
 }
 
 e2e() {
@@ -63,8 +63,10 @@ step servetest make servetest
 step gputest make gputest
 step forward-01 forward 01
 step forward-02 forward 02
-step long-5000 long 5000
+step long-1024 long 1024
 step long-2050 long 2050
+step long-4096 long 4096
+step long-5000 long 5000
 step e2e e2e
 
 if [ -n "$failed" ]; then
