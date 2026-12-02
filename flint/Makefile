@@ -3,25 +3,27 @@ CFLAGS = -O2 -arch arm64 -Wall -Wextra
 ASFLAGS =
 LDFLAGS = -Wl,-x -Wl,-S
 MODEL = models/flint
-KERNEL_OBJS = build/matmul4.o build/math.o build/attn.o build/sample.o
-TOK_OBJS = build/tokenizer.o build/pretok.o build/unicode_tables.o
+LIB = ../lib
+LIBA = $(LIB)/build/libasmllm.a
+TOK_OBJS = build/pretok.o build/unicode_tables.o
 GPU_LIBS = -framework Metal -framework Foundation -lobjc
-ENGINE_OBJS = build/main.o build/load.o build/model.o build/serve.o build/threads.o build/prof.o build/gpu.o $(KERNEL_OBJS) $(TOK_OBJS)
+ENGINE_OBJS = build/main.o build/load.o build/model.o build/serve.o build/prof.o $(TOK_OBJS)
 
-.PHONY: all debug tok unicode test loadtest toktest pretoktest forwardtest servetest gputest check bench serve clean
+.PHONY: all debug tok unicode test loadtest toktest pretoktest forwardtest servetest gputest check bench serve clean FORCE
 all: build/asm-llm
 
 debug:
 	$(MAKE) -B build/asm-llm ASFLAGS=-g LDFLAGS=
 
-build/asm-llm: $(ENGINE_OBJS)
-	$(CC) -arch arm64 $(LDFLAGS) $(GPU_LIBS) -o $@ $(ENGINE_OBJS)
+build/asm-llm: $(ENGINE_OBJS) $(LIBA)
+	$(CC) -arch arm64 $(LDFLAGS) $(GPU_LIBS) -o $@ $(ENGINE_OBJS) $(LIBA)
 
-build/%.o: src/%.S src/defs.h
+$(LIBA): FORCE
+	$(MAKE) -C $(LIB)
+
+build/%.o: src/%.S src/defs.h $(LIB)/lib.h
 	mkdir -p build
 	$(CC) -arch arm64 $(ASFLAGS) -c -o $@ $<
-
-build/gpu.o: src/gpu.metal
 
 tok: $(MODEL)/tokenizer.bin
 
@@ -31,33 +33,26 @@ $(MODEL)/tokenizer.bin: tools/tokidx.mjs $(MODEL)/tokenizer.json
 unicode:
 	node tools/gen_unicode.mjs
 
-test: build/test_matmul4 build/test_math
-	build/test_matmul4
-	build/test_math
-
-build/test_matmul4: tests/test_matmul4.c build/matmul4.o
-	$(CC) $(CFLAGS) -o $@ tests/test_matmul4.c build/matmul4.o
-
-build/test_math: tests/test_math.c build/math.o build/attn.o build/sample.o
-	$(CC) $(CFLAGS) -o $@ tests/test_math.c build/math.o build/attn.o build/sample.o
+test:
+	$(MAKE) -C $(LIB) test
 
 pretoktest: build/pretok_driver
 	tests/pretok_test.sh
 
-build/pretok_driver: tests/pretok_driver.c build/pretok.o build/unicode_tables.o
-	$(CC) $(CFLAGS) -o $@ tests/pretok_driver.c build/pretok.o build/unicode_tables.o
+build/pretok_driver: tests/pretok_driver.c $(TOK_OBJS)
+	$(CC) $(CFLAGS) -o $@ tests/pretok_driver.c $(TOK_OBJS)
 
 forwardtest: build/forward_driver
 	build/forward_driver $(MODEL) tests/fixtures 01
 
-build/forward_driver: tests/forward_driver.c build/load.o build/model.o build/threads.o build/prof.o build/gpu.o $(KERNEL_OBJS)
-	$(CC) $(CFLAGS) $(GPU_LIBS) -o $@ tests/forward_driver.c build/load.o build/model.o build/threads.o build/prof.o build/gpu.o $(KERNEL_OBJS)
+build/forward_driver: tests/forward_driver.c build/load.o build/model.o build/prof.o $(LIBA)
+	$(CC) $(CFLAGS) $(GPU_LIBS) -o $@ tests/forward_driver.c build/load.o build/model.o build/prof.o $(LIBA)
 
 servetest: build/serve_driver $(MODEL)/tokenizer.bin
 	node tests/serve_test.mjs
 
-build/serve_driver: tests/serve_driver.c build/load.o build/model.o build/serve.o build/threads.o build/prof.o build/gpu.o $(KERNEL_OBJS) $(TOK_OBJS)
-	$(CC) $(CFLAGS) $(GPU_LIBS) -o $@ tests/serve_driver.c build/load.o build/model.o build/serve.o build/threads.o build/prof.o build/gpu.o $(KERNEL_OBJS) $(TOK_OBJS)
+build/serve_driver: tests/serve_driver.c build/load.o build/model.o build/serve.o build/prof.o $(TOK_OBJS) $(LIBA)
+	$(CC) $(CFLAGS) $(GPU_LIBS) -o $@ tests/serve_driver.c build/load.o build/model.o build/serve.o build/prof.o $(TOK_OBJS) $(LIBA)
 
 loadtest: build/load_driver
 	build/load_driver $(MODEL)
@@ -70,14 +65,14 @@ toktest: build/tok_driver $(MODEL)/tokenizer.bin
 		build/tok_driver $(MODEL) $$f | cmp -s - $${f%.txt}.ids || { echo "FAIL $$f"; fail=1; }; \
 	done; [ $$fail = 0 ] && echo "toktest ok"
 
-build/tok_driver: tests/tok_driver.c $(TOK_OBJS)
-	$(CC) $(CFLAGS) -o $@ tests/tok_driver.c $(TOK_OBJS)
+build/tok_driver: tests/tok_driver.c $(TOK_OBJS) $(LIBA)
+	$(CC) $(CFLAGS) -o $@ tests/tok_driver.c $(TOK_OBJS) $(LIBA)
 
 gputest: build/gpu_driver
 	build/gpu_driver $(MODEL)
 
-build/gpu_driver: tests/gpu_driver.c build/load.o build/matmul4.o build/gpu.o
-	$(CC) $(CFLAGS) $(GPU_LIBS) -o $@ tests/gpu_driver.c build/load.o build/matmul4.o build/gpu.o
+build/gpu_driver: tests/gpu_driver.c build/load.o $(LIBA)
+	$(CC) $(CFLAGS) $(GPU_LIBS) -o $@ tests/gpu_driver.c build/load.o $(LIBA)
 
 build/logitcmp: tests/logitcmp.c
 	mkdir -p build
@@ -94,4 +89,4 @@ serve: build/asm-llm $(MODEL)/tokenizer.bin
 
 clean:
 	rm -rf build
-
+	$(MAKE) -C $(LIB) clean

@@ -6,6 +6,10 @@
 #define FMT_MAX 256
 #define SLIDE_REGION (N_SLIDE_LAYERS * N_KV_HEADS * SLIDE_SLOTS * HEAD_DIM * 2)
 #define NS_PER_MS 1000000
+#define WARM_MS 60000
+#define PTHREAD_MUTEX_BYTES 64
+#define QOS_UTILITY 0x11
+#define WARM_PERIOD_US 500000
 #define REQ_FIELDS 10
 #define EINTR_CODE 4
 #define CH_LF 10
@@ -66,6 +70,9 @@
 .endm
 
     .zerofill __DATA,__bss,serve_state,S_SIZE,4
+    .zerofill __DATA,__bss,warm_mutex,PTHREAD_MUTEX_BYTES,4
+    .zerofill __DATA,__bss,warm_until,8,3
+    .zerofill __DATA,__bss,warm_tid,8,3
     .zerofill __DATA,__bss,ibuf,IBUF_SIZE,4
     .zerofill __DATA,__bss,obuf,OBUF_SIZE,4
     .zerofill __DATA,__bss,lbuf,LBUF_SIZE,4
@@ -142,6 +149,29 @@ Lfill_ok:
     mov     w0, #1
     ldp     x29, x30, [sp], #16
     ret
+
+    .p2align 2
+warm_thread:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    mov     w0, #QOS_UTILITY
+    mov     w1, #0
+    bl      _pthread_set_qos_class_self_np
+Lwarm_sleep:
+    mov32   w0, WARM_PERIOD_US
+    bl      _usleep
+    bl      now_ns
+    adr_of  x8, warm_until
+    ldr     x8, [x8]
+    cmp     x0, x8
+    b.hs    Lwarm_sleep
+    adr_of  x0, warm_mutex
+    bl      _pthread_mutex_lock
+    bl      _gpu_begin
+    bl      _gpu_commit_wait
+    adr_of  x0, warm_mutex
+    bl      _pthread_mutex_unlock
+    b       Lwarm_sleep
 
     .p2align 2
 rd_line:
@@ -321,10 +351,34 @@ _serve_main:
     mov     x5, #0
     bl      _mmap
     str     x0, [x28, #S_SNAP]
+    adr_of  x0, warm_mutex
+    mov     x1, #0
+    bl      _pthread_mutex_init
+    adr_of  x0, warm_mutex
+    bl      _pthread_mutex_lock
+    mov     x0, #GPU_MIN_BLOCK
+    bl      _model_block_len
+    cmp     x0, #GPU_MIN_BLOCK
+    b.ne    Lready
+    adr_of  x0, warm_tid
+    mov     x1, #0
+    adr     x2, warm_thread
+    mov     x3, #0
+    bl      _pthread_create
+Lready:
     ofmt    fmt_ready
     bl      oflush
 
 Lreq:
+    bl      now_ns
+    mov     x8, #WARM_MS
+    mov32   x9, NS_PER_MS
+    madd    x0, x8, x9, x0
+    adr_of  x8, warm_until
+    str     x0, [x8]
+    adr_of  x0, warm_mutex
+    bl      _pthread_mutex_unlock
+Lidle:
     bl      rd_line
     tbnz    x0, #63, Lexit
     cmp     x0, #1
@@ -332,8 +386,10 @@ Lreq:
     adr_of  x9, lbuf
     ldrb    w10, [x9]
     cmp     w10, #CH_C
-    b.eq    Lreq
+    b.eq    Lidle
 Lparse:
+    adr_of  x0, warm_mutex
+    bl      _pthread_mutex_lock
     str     wzr, [x28, #S_END]
     add     x8, x28, #S_PLEN
     add     x9, x28, #S_MAX

@@ -1,4 +1,4 @@
-#include "defs.h"
+#include "lib.h"
 
 #define NIBBLE_MASK 0x0f
 #define NIBBLE_BITS 4

@@ -1,8 +1,8 @@
-#include "defs.h"
+#include "lib.h"
 
-#define Q_BYTES (HEAD_DIM * 4)
+#define Q_BYTES (ATTN_HEAD_DIM * 4)
 #define GROUP_BYTES (Q_BYTES * 8)
-#define ROW_BYTES (HEAD_DIM * 2)
+#define ROW_BYTES (ATTN_HEAD_DIM * 2)
 #define TILE 32
 #define BLOCK_FRAME (144 + (TILE + 1) * 32)
 
@@ -189,7 +189,7 @@ Ltile_sum:
     add     x12, x23, #ATTN_PART_O
     mov     x15, x21
     mov     x13, #ROW_BYTES
-    mov     x10, #(HEAD_DIM / 8)
+    mov     x10, #(ATTN_HEAD_DIM / 8)
 Lvalue_chunk:
     movi    v16.16b, #0
     movi    v17.16b, #0

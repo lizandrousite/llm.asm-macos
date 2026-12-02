@@ -1,4 +1,4 @@
-#include "defs.h"
+#include "lib.h"
 
 .zerofill __DATA,__bss,pool_wake,CACHE_LINE,CACHE_LINE_SHIFT
 .zerofill __DATA,__bss,pool_sleepers,CACHE_LINE,CACHE_LINE_SHIFT

@@ -1,4 +1,4 @@
-#include "defs.h"
+#include "lib.h"
 
 #define CAND_MAX 256
 #define CAND_BYTES (CAND_MAX * 4)
