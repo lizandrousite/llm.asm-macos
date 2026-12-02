@@ -22,7 +22,7 @@ ns per row and input at in_dim 2048: one input takes 38.8 on the GPU against 5.3
 
 ## Assembly host
 
-Metal driven from `src/gpu.S`: float tiles run at 2.44 ns per row and input at 64 inputs, 1.58 at 256. Setup: 113.8 ms cold, 17.1 ms with a warm shader cache.
+Metal driven from `../lib/gpu.S`: float tiles run at 2.44 ns per row and input at 64 inputs, 1.58 at 256. Setup: 113.8 ms cold, 17.1 ms with a warm shader cache.
 
 ## Matrix products on the GPU
 
@@ -52,7 +52,21 @@ Kernel `rt` for router scores: stage 519 to 97 ms, prefill 719 to 838 tok/s. Kep
 
 - A cancel inside a GPU block is checked after every layer and stops within one layer (26 ms on an 1828-token prompt).
 - A 5000-token prompt with and without the GPU: logit cosine 0.99998, same top token, 6.4 s against 34.2 s (`long-5000` in `make check`).
-- Logits drift slightly more after a boundary between two GPU blocks: 1 - cosine of 4.4e-7 at 2048 tokens, 1.8e-5 at 4096. Cause unknown.
+
+## Long prompts, GPU against CPU
+
+The same prompt on the GPU path and on the CPU-only path (`--no-gpu`), 1 - cosine of the final logits:
+
+- 1024 tokens: 4.5e-6
+- 2050 tokens: 9.0e-8
+- 4096 tokens: 1.77e-5
+- 5000 tokens: 1.90e-5
+
+The top token is the same everywhere. The difference comes from routing: two experts with nearly equal router scores swap places 6 and 7. The first swaps have score gaps below 1e-3 and start at layer 2; later ones follow through attention. Against the reference fixtures both paths are equally close: fixture 02 cosine 0.999992 on both, fixture 03 1.000000 on both. `make check` runs all four lengths (`long-1024`, `long-2050`, `long-4096`, `long-5000`) and requires the same top token and a cosine of at least 0.999.
+
+## Keep-warm between requests
+
+The GPU clocks down after about 2 s idle, and the next request pays about 200 ms. The serve loop commits an empty command buffer every 500 ms for 60 s after each request (`src/serve.S`). Time to first delta over HTTP: 659 ms best, 705 ms median for a chat request of about 365 tokens; 562 ms best, 621 ms median for a tool request. Kept.
 
 ## Persistent polling kernel: forbidden
 

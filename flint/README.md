@@ -2,6 +2,8 @@
 
 An inference engine for Flint, a 40B-parameter mixture-of-experts model with 4-bit weights, written in AArch64 assembly. Prompt processing runs on the GPU through Metal kernels driven from the assembly host; decode runs on the CPU. `server/server.mjs` puts an OpenAI-compatible HTTP API in front of the engine.
 
+The model-independent kernels live in [`../lib/`](../lib) and are linked as `lib/build/libasmllm.a`; `flint/` holds only what is specific to Flint (see [Layout](#layout)).
+
 Back to the [repository README](../README.md). Commands below run from `flint/`. Before changing the code, read [RISKS.md](RISKS.md); the measured changes behind the current design are in [docs/experiments-cpu.md](docs/experiments-cpu.md) and [docs/experiments-gpu.md](docs/experiments-gpu.md).
 
 ## Quick start
@@ -92,15 +94,15 @@ Flint has 49 layers, hidden size 2048 and a vocabulary of 150144 (constants in `
 
 At startup `src/load.S` maps the five safetensors shards read-only, finds all 1751 tensors by name, checks their sizes, and carves one anonymous arena for activations, caches and per-thread scratch. Nothing is copied or converted.
 
-Matrix products quantize the activation vector into two int8 parts per input, about 15 bits in total, and multiply them against the 4-bit rows with `usdot` (`src/matmul4.S`). Attention (`src/attn.S`) handles the 8 query heads that share a key/value head in one pass, splits long key ranges across threads and merges the partial softmax results. Caches are fp16. A sliding layer keeps a ring of 1026 slots per head and writes each position twice, so its 513-position window is always contiguous.
+Matrix products quantize the activation vector into two int8 parts per input, about 15 bits in total, and multiply them against the 4-bit rows with `usdot` (`../lib/matmul4.S`). Attention (`../lib/attn.S`) handles the 8 query heads that share a key/value head in one pass, splits long key ranges across threads and merges the partial softmax results. Caches are fp16. A sliding layer keeps a ring of 1026 slots per head and writes each position twice, so its 513-position window is always contiguous.
 
-The thread pool (`src/threads.S`) runs one worker per P-core. Each worker owns a contiguous range of rows and takes a quarter of what remains at a time; a worker whose range is empty takes work from the others. Idle workers spin briefly, then sleep on `os_sync_wait_on_address`. Prompts on the CPU go through in blocks of 8 tokens, so each dense weight row is read once per block.
+The thread pool (`../lib/threads.S`) runs one worker per P-core. Each worker owns a contiguous range of rows and takes a quarter of what remains at a time; a worker whose range is empty takes work from the others. Idle workers spin briefly, then sleep on `os_sync_wait_on_address`. Prompts on the CPU go through in blocks of 8 tokens, so each dense weight row is read once per block.
 
 Decode, one token per step, always runs on this path.
 
 ### GPU path
 
-`src/gpu.S` calls Metal from assembly through `objc_msgSend`. The kernel source `src/gpu.metal` is embedded with `.incbin` and compiled at startup into four pipelines: `mm` (4-bit matrix times a block of tokens), `mv` (matrix times one token), `attn` (block attention over the cache, with the sink) and `rt` (router scores).
+`../lib/gpu.S` calls Metal from assembly through `objc_msgSend`. The kernel source `../lib/gpu.metal` is embedded with `.incbin` and compiled at startup into four pipelines: `mm` (4-bit matrix times a block of tokens), `mv` (matrix times one token), `attn` (block attention over the cache, with the sink) and `rt` (router scores).
 
 The shards and the cache region of the arena are wrapped as Metal buffers without copying and held in a residency set. Every weight page is touched once at startup, so the first prompt does not pay for page faults.
 
@@ -108,9 +110,11 @@ A prompt block goes to the GPU when at least 32 tokens remain, up to 2048 tokens
 
 If Metal setup fails, the engine prints `[asm-llm] gpu: disabled, ...` and stays on the CPU.
 
+The GPU clocks down after about 2 s idle. With `--serve-stdio` and the GPU enabled, a background thread commits an empty command buffer every 500 ms for 60 s after startup and after each request (`WARM_PERIOD_US`, `WARM_MS` in `src/serve.S`), so the next prompt does not wait for the clocks to come back up.
+
 ## Checks
 
-`make check` runs 13 steps and prints `ok` or `FAIL` for each: kernel tests against C references (`make test`), loading every tensor (`make loadtest`), the tokenizer and pre-tokenizer against fixtures (`make toktest`, `make pretoktest`), the grammar and server tests in `server/`, the engine protocol (`make servetest`), each Metal kernel against the CPU kernels (`make gputest`), the forward pass on fixtures 01 and 02, two long prompts that must give the same top token with and without the GPU (`long-5000`, `long-2050`), and `tests/e2e_test.mjs` against a live server. `build/forward_driver models/flint tests/fixtures 02` prints the error per layer against `tests/fixtures/layers/`.
+`make check` (`scripts/check.sh`) runs 15 steps and prints `ok` or `FAIL` for each: the 24 kernel tests in `../lib/tests/` against C references (`make test`), loading every tensor (`make loadtest`), the tokenizer and pre-tokenizer against fixtures (`make toktest`, `make pretoktest`), the grammar and server tests in `server/`, the engine protocol (`make servetest`), each Metal kernel against the CPU kernels (`make gputest`), the forward pass on fixtures 01 and 02, four long prompts of 1024, 2050, 4096 and 5000 tokens run on the GPU path and on the CPU-only path (`long-1024` to `long-5000`; both must give the same top token and a logit cosine of at least 0.999), and `tests/e2e_test.mjs` against a live server. `build/forward_driver models/flint tests/fixtures 02` prints the error per layer against `tests/fixtures/layers/`.
 
 `SKIP_REC=1 make bench` measures the engine on the 300- and 2000-token fixtures and the server on chat and tool-call requests.
 
@@ -126,7 +130,7 @@ Apple M4 Pro, 48 GB, High Power mode, 10 threads, measured 2026-12-02:
 ## Limits
 
 - A cancel during a GPU prompt block takes effect at the next layer (26 ms measured on an 1828-token prompt).
-- Logits drift slightly after a boundary between two GPU blocks (1 - cosine of 4.4e-7 at 2048 tokens, 1.8e-5 at 4096); the cause is not known.
+- On long prompts the GPU path and the CPU-only path give slightly different logits (1 - cosine up to 1.9e-5 at 5000 tokens, same top token): two experts with nearly equal router scores can swap places 6 and 7 ([docs/experiments-gpu.md](docs/experiments-gpu.md#long-prompts-gpu-against-cpu)).
 - The GPU path runs at context sizes up to 262144; output quality at 65536 and above is unchecked.
 - The GPU path is untested in Low Power mode; output quality was checked on three reference prompts and one tool-call fixture.
 
@@ -137,11 +141,32 @@ Apple M4 Pro, 48 GB, High Power mode, 10 threads, measured 2026-12-02:
 
 ## Layout
 
-- `src/`: the engine. Besides the files named above: `main.S` command line, `model.S` forward pass, `math.S` and `sample.S` vector math and sampling, `prof.S` profiler, `tokenizer.S`, `pretok.S` and `unicode_tables.S` tokenizer.
+- `../lib/`: the model-independent kernels, built by `make -C ../lib` into `../lib/build/libasmllm.a`: `matmul4.S`, `attn.S`, `threads.S`, `gpu.S` with `gpu.metal`, `math.S` and `sample.S` (vector math and sampling), `tokenizer.S` (BPE over a `tokenizer.bin` index); shared constants in `lib.h`, kernel tests in `tests/`. `make` and `make clean` in `flint/` build and clean it too.
+- `src/`: the Flint engine. `defs.h` model constants (includes `lib.h`), `main.S` command line, `load.S` weight loading, `model.S` forward pass, `serve.S` engine protocol, `prof.S` profiler, `pretok.S` and `unicode_tables.S` pre-tokenizer.
 - `server/`: HTTP server, grammar, their tests and a fake engine.
 - `scripts/`: `prepare.sh`, `download.sh`, `run.sh`, `serve.sh`, `check.sh`, `bench.sh`.
 - `tests/`: C drivers, Node tests, fixtures.
 - `tools/`: tokenizer index builder, Unicode table generator (`make unicode`), reference pre-tokenizer.
+
+## Adding another model
+
+A new model gets its own directory next to `flint/` and supplies:
+
+- `src/defs.h` with the model constants, including `../../lib/lib.h`. `attn.S` and `gpu.metal` assume heads of 128 in groups of 8 query heads per key/value head (`ATTN_HEAD_DIM`, `ATTN_GROUP_HEADS`).
+- A loader that maps the weights and allocates the activation and cache arena (`load.S` here).
+- The forward pass (`model.S` here), built from the library calls below.
+- `_pretok_split`, the model's pre-tokenizer; `_tok_encode` calls it for each piece of text outside the added tokens. `_tok_load` reads `tokenizer.bin` in the format `tools/tokidx.mjs` writes.
+- A `Makefile` that runs `$(MAKE) -C ../lib` and links its objects with `../lib/build/libasmllm.a` and `-framework Metal -framework Foundation -lobjc`.
+
+From `libasmllm.a` it gets:
+
+- 4-bit matrix products: `_matmul4_prep`, `_matmul4_rows`, `_matmul4_rows_batch`, `_embed_row8`, `_dot_bf16_rows`, `_f32_to_f16`.
+- Vector math: `_exp_f32`, `_silu_mul_f32`, `_rmsnorm_f32`, `_vec_add_f32`, `_saxpy_f32`, `_sigmoid_f32`, `_rope_half_f32`, `_sumexp_f32`, `_topk_f32`, `_topk_route`.
+- Attention over an fp16 cache: `_attn_block`, `_attn_merge`.
+- Sampling: `_sample_token`, `_apply_penalties`, `_apply_mask`, `_top_logprobs`.
+- Thread pool: `_pool_init`, `_pool_run`, `_pool_prof`.
+- Metal: `_gpu_init`, `_gpu_alloc`, `_gpu_begin`, `_gpu_matmul4`, `_gpu_attn`, `_gpu_router`, `_gpu_commit_wait`.
+- Tokenizer: `_tok_load`, `_tok_encode`, `_tok_bytes`.
 
 ## Links
 

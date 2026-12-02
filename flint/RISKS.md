@@ -36,7 +36,7 @@ To find a broken layer, run `build/forward_driver models/flint tests/fixtures 02
 
 ## Assembly on macOS
 
-- Variadic arguments (`dprintf`, `snprintf`) go on the stack on Apple arm64; see the calls in `../src/main.S`.
+- Variadic arguments (`dprintf`, `snprintf`) go on the stack on Apple arm64; see the calls in `src/main.S`.
 - `x18` is reserved, the stack stays 16-byte aligned, data addresses need `@PAGE` and `@PAGEOFF`.
 - A pool job writes only its own row range; `scratch` is per thread.
 
