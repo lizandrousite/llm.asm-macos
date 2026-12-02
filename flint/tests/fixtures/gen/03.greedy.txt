@@ -1,0 +1,1 @@
+<think>We need answer user. Need summarize text above in two sentences. We need likely concise. Must comply. We need craft two sentences summarizing. The text is README for llm.asm project. Should mention ambitious project: AI on bare metal, zero libc/runtime deps, tiny sizes, benchmarks vs llama.cpp, phases.

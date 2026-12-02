@@ -1,0 +1,668 @@
+#include "defs.h"
+
+#define IBUF_SIZE 65536
+#define OBUF_SIZE 65536
+#define LBUF_SIZE 256
+#define FMT_MAX 256
+#define SLIDE_REGION (N_SLIDE_LAYERS * N_KV_HEADS * SLIDE_SLOTS * HEAD_DIM * 2)
+#define NS_PER_MS 1000000
+#define REQ_FIELDS 10
+#define EINTR_CODE 4
+#define CH_LF 10
+#define CH_SPACE 32
+#define CH_C 67
+#define CH_M 77
+
+#define S_PLEN 0
+#define S_MAX 8
+#define S_TEMP 16
+#define S_TOPP 20
+#define S_TOPK 24
+#define S_SEED 32
+#define S_PRES 40
+#define S_FREQ 44
+#define S_LP 48
+#define S_MASKED 56
+#define S_END 64
+#define S_KEPT_N 72
+#define S_KEPT_PROMPT 80
+#define S_CACHE_N 88
+#define S_IPOS 96
+#define S_IEND 104
+#define S_OLEN 112
+#define S_N 128
+#define S_CACHED 136
+#define S_GEN 144
+#define S_T0 152
+#define S_T1 160
+#define S_LSE 176
+#define S_STOP 184
+#define S_TPTR 192
+#define S_SNAP 200
+#define S_SIZE 256
+
+.macro adr_of reg, sym
+    adrp    \reg, \sym@PAGE
+    add     \reg, \reg, \sym@PAGEOFF
+.endm
+
+.macro mov32 reg, val
+    movz    \reg, #((\val) & 0xffff)
+    movk    \reg, #(((\val) >> 16) & 0xffff), lsl #16
+.endm
+
+.macro ofmt fmt
+    adr_of  x2, \fmt
+    bl      obuf_tail
+    ldr     x10, [x28, #S_OLEN]
+    add     x10, x10, x0
+    str     x10, [x28, #S_OLEN]
+.endm
+
+.macro stop_if reg, id, label
+    mov32   x8, \id
+    cmp     \reg, x8
+    b.eq    \label
+.endm
+
+    .zerofill __DATA,__bss,serve_state,S_SIZE,4
+    .zerofill __DATA,__bss,ibuf,IBUF_SIZE,4
+    .zerofill __DATA,__bss,obuf,OBUF_SIZE,4
+    .zerofill __DATA,__bss,lbuf,LBUF_SIZE,4
+    .zerofill __DATA,__bss,counts,(VOCAB * 2),4
+    .zerofill __DATA,__bss,mask,MASK_BYTES,4
+    .zerofill __DATA,__bss,kept,(MAX_CTX * 4),4
+    .zerofill __DATA,__bss,newids,(MAX_CTX * 4),4
+    .zerofill __DATA,__bss,lp_ids,(MAX_TOP_LOGPROBS * 4),4
+    .zerofill __DATA,__bss,lp_vals,(MAX_TOP_LOGPROBS * 4),4
+
+    .section __TEXT,__cstring,cstring_literals
+fmt_ready:  .asciz "R\n"
+fmt_need:   .asciz "N\n"
+fmt_req:    .asciz "G %ld %ld %f %f %ld %llu %f %f %ld %ld%n"
+fmt_p:      .asciz "P %ld %ld\n"
+fmt_t:      .asciz "T %ld %ld %.6f\n"
+fmt_t0:     .asciz "T %ld %ld 0\n"
+fmt_a:      .asciz "A %ld %ld %.6f\n"
+fmt_e:      .asciz "E %ld %ld %ld %ld %ld %ld\n"
+fmt_bad:    .asciz "X bad request line\n"
+fmt_long:   .asciz "X prompt does not fit the context\n"
+fmt_empty:  .asciz "X empty prompt\n"
+
+    .text
+
+    .p2align 2
+sig_handler:
+    adr_of  x8, _g_cancel
+    mov     w9, #1
+    str     w9, [x8]
+    ret
+
+    .p2align 2
+now_ns:
+    mov     w0, #SYS_CLOCK_UPTIME_RAW
+    b       _clock_gettime_nsec_np
+
+    .p2align 2
+obuf_tail:
+    adr_of  x9, obuf
+    ldr     x10, [x28, #S_OLEN]
+    add     x0, x9, x10
+    mov     x1, #FMT_MAX
+    b       _snprintf
+
+    .p2align 2
+rd_fill:
+    stp     x29, x30, [sp, #-16]!
+    mov     x29, sp
+    ldr     x8, [x28, #S_IPOS]
+    ldr     x9, [x28, #S_IEND]
+    cmp     x8, x9
+    b.lo    Lfill_ok
+Lfill_read:
+    mov     w0, #FD_STDIN
+    adr_of  x1, ibuf
+    mov     x2, #IBUF_SIZE
+    bl      _read
+    cmp     x0, #0
+    b.gt    Lfill_got
+    b.eq    Lfill_eof
+    bl      ___error
+    ldr     w8, [x0]
+    cmp     w8, #EINTR_CODE
+    b.eq    Lfill_read
+Lfill_eof:
+    mov     w0, #0
+    ldp     x29, x30, [sp], #16
+    ret
+Lfill_got:
+    str     xzr, [x28, #S_IPOS]
+    str     x0, [x28, #S_IEND]
+Lfill_ok:
+    mov     w0, #1
+    ldp     x29, x30, [sp], #16
+    ret
+
+    .p2align 2
+rd_line:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    mov     x19, #0
+    adr_of  x20, lbuf
+Lline_next:
+    bl      rd_fill
+    cbz     w0, Lline_eof
+    ldr     x8, [x28, #S_IPOS]
+    adr_of  x9, ibuf
+    ldrb    w10, [x9, x8]
+    add     x8, x8, #1
+    str     x8, [x28, #S_IPOS]
+    cmp     w10, #CH_LF
+    b.eq    Lline_done
+    cmp     x19, #(LBUF_SIZE - 1)
+    b.hs    Lline_next
+    strb    w10, [x20, x19]
+    add     x19, x19, #1
+    b       Lline_next
+Lline_done:
+    strb    wzr, [x20, x19]
+    mov     x0, x19
+    b       Lline_ret
+Lline_eof:
+    mov     x0, #-1
+Lline_ret:
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+    .p2align 2
+rd_bytes:
+    stp     x29, x30, [sp, #-48]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    str     x21, [sp, #32]
+    mov     x19, x0
+    mov     x20, x1
+Lbytes_next:
+    cbz     x20, Lbytes_ok
+    bl      rd_fill
+    cbz     w0, Lbytes_ret
+    ldr     x8, [x28, #S_IPOS]
+    ldr     x9, [x28, #S_IEND]
+    sub     x21, x9, x8
+    cmp     x21, x20
+    csel    x21, x21, x20, lo
+    mov     x0, x19
+    adr_of  x1, ibuf
+    add     x1, x1, x8
+    mov     x2, x21
+    bl      _memcpy
+    ldr     x8, [x28, #S_IPOS]
+    add     x8, x8, x21
+    str     x8, [x28, #S_IPOS]
+    add     x19, x19, x21
+    sub     x20, x20, x21
+    b       Lbytes_next
+Lbytes_ok:
+    mov     w0, #1
+Lbytes_ret:
+    ldr     x21, [sp, #32]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #48
+    ret
+
+    .p2align 2
+oput:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    str     x19, [sp, #16]
+    mov     x19, x1
+    mov     x2, x1
+    mov     x1, x0
+    adr_of  x9, obuf
+    ldr     x10, [x28, #S_OLEN]
+    add     x0, x9, x10
+    bl      _memcpy
+    ldr     x10, [x28, #S_OLEN]
+    add     x10, x10, x19
+    str     x10, [x28, #S_OLEN]
+    ldr     x19, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+    .p2align 2
+oflush:
+    stp     x29, x30, [sp, #-32]!
+    mov     x29, sp
+    stp     x19, x20, [sp, #16]
+    adr_of  x19, obuf
+    ldr     x20, [x28, #S_OLEN]
+Lflush_next:
+    cbz     x20, Lflush_done
+    mov     w0, #FD_STDOUT
+    mov     x1, x19
+    mov     x2, x20
+    bl      _write
+    cmp     x0, #0
+    b.gt    Lflush_adv
+    bl      ___error
+    ldr     w8, [x0]
+    cmp     w8, #EINTR_CODE
+    b.eq    Lflush_next
+    b       Lflush_done
+Lflush_adv:
+    add     x19, x19, x0
+    sub     x20, x20, x0
+    b       Lflush_next
+Lflush_done:
+    str     xzr, [x28, #S_OLEN]
+    ldp     x19, x20, [sp, #16]
+    ldp     x29, x30, [sp], #32
+    ret
+
+    .p2align 2
+emit:
+    sub     sp, sp, #64
+    stp     x29, x30, [sp, #48]
+    add     x29, sp, #48
+    stp     x19, x20, [sp, #32]
+    str     d8, [sp, #24]
+    mov     x19, x0
+    mov     x20, x1
+    fmov    s8, s0
+    mov     w0, w19
+    add     x1, x28, #S_TPTR
+    bl      _tok_bytes
+    str     x19, [sp]
+    str     x0, [sp, #8]
+    fcvt    d0, s8
+    str     d0, [sp, #16]
+    mov     x2, x20
+    bl      obuf_tail
+    ldr     x10, [x28, #S_OLEN]
+    add     x10, x10, x0
+    str     x10, [x28, #S_OLEN]
+    ldr     x0, [x28, #S_TPTR]
+    ldr     x1, [sp, #8]
+    bl      oput
+    ldr     d8, [sp, #24]
+    ldp     x19, x20, [sp, #32]
+    ldp     x29, x30, [sp, #48]
+    add     sp, sp, #64
+    ret
+
+    .globl  _serve_main
+    .p2align 4
+_serve_main:
+    sub     sp, sp, #192
+    stp     x29, x30, [sp, #176]
+    add     x29, sp, #176
+    stp     x19, x20, [sp, #96]
+    stp     x21, x22, [sp, #112]
+    stp     x23, x24, [sp, #128]
+    stp     x25, x26, [sp, #144]
+    stp     x27, x28, [sp, #160]
+    adr_of  x28, serve_state
+    adr_of  x27, _g_ctx
+    adr_of  x26, kept
+    ldr     x23, [x27, #CTX_CTX]
+    mov32   x8, MAX_CTX
+    cmp     x23, x8
+    csel    x23, x23, x8, ls
+    mov     w0, #SYS_SIGUSR1
+    adr     x1, sig_handler
+    bl      _signal
+    mov     x0, #0
+    mov32   x1, (2 * SLIDE_REGION)
+    mov     w2, #SYS_PROT_READ_WRITE
+    mov     w3, #SYS_MAP_ANON_PRIVATE
+    mov     w4, #-1
+    mov     x5, #0
+    bl      _mmap
+    str     x0, [x28, #S_SNAP]
+    ofmt    fmt_ready
+    bl      oflush
+
+Lreq:
+    bl      rd_line
+    tbnz    x0, #63, Lexit
+    cmp     x0, #1
+    b.ne    Lparse
+    adr_of  x9, lbuf
+    ldrb    w10, [x9]
+    cmp     w10, #CH_C
+    b.eq    Lreq
+Lparse:
+    str     wzr, [x28, #S_END]
+    add     x8, x28, #S_PLEN
+    add     x9, x28, #S_MAX
+    stp     x8, x9, [sp]
+    add     x8, x28, #S_TEMP
+    add     x9, x28, #S_TOPP
+    stp     x8, x9, [sp, #16]
+    add     x8, x28, #S_TOPK
+    add     x9, x28, #S_SEED
+    stp     x8, x9, [sp, #32]
+    add     x8, x28, #S_PRES
+    add     x9, x28, #S_FREQ
+    stp     x8, x9, [sp, #48]
+    add     x8, x28, #S_LP
+    add     x9, x28, #S_MASKED
+    stp     x8, x9, [sp, #64]
+    add     x8, x28, #S_END
+    str     x8, [sp, #80]
+    adr_of  x0, lbuf
+    adr_of  x1, fmt_req
+    bl      _sscanf
+    cmp     w0, #REQ_FIELDS
+    b.ne    Lbad
+    ldrsw   x8, [x28, #S_END]
+    adr_of  x9, lbuf
+    ldrb    w10, [x9, x8]
+    cbnz    w10, Lbad
+    ldr     x8, [x28, #S_PLEN]
+    tbnz    x8, #63, Lbad
+    ldr     x8, [x28, #S_MAX]
+    tbnz    x8, #63, Lbad
+    ldr     x8, [x28, #S_SEED]
+    cmp     x8, #0
+    csinc   x8, x8, xzr, ne
+    str     x8, [x28, #S_SEED]
+    ldr     x8, [x28, #S_LP]
+    cmn     x8, #1
+    b.lt    Lbad
+    cmp     x8, #MAX_TOP_LOGPROBS
+    b.gt    Lbad
+    ldr     x8, [x28, #S_MASKED]
+    cmp     x8, #1
+    b.hi    Lbad
+
+    ldr     x0, [x28, #S_PLEN]
+    add     x0, x0, #1
+    bl      _malloc
+    mov     x19, x0
+    ldr     x1, [x28, #S_PLEN]
+    bl      rd_bytes
+    cbz     w0, Lexit
+    adr_of  x8, _g_cancel
+    str     wzr, [x8]
+    str     xzr, [x28, #S_GEN]
+    mov     x0, x19
+    ldr     x1, [x28, #S_PLEN]
+    adr_of  x2, newids
+    mov     x3, x23
+    bl      _tok_encode
+    mov     x25, x0
+    mov     x0, x19
+    bl      _free
+    cmp     x25, #0
+    b.eq    Lempty
+    b.lt    Llong
+    cmp     x25, x23
+    b.hs    Llong
+    str     x25, [x28, #S_N]
+
+    mov     x24, #0
+    mov     x22, #0
+    ldr     x21, [x28, #S_KEPT_N]
+    cbz     x21, Lstart
+    cmp     x25, x21
+    b.lo    Lcase2
+    adr_of  x0, newids
+    mov     x1, x26
+    lsl     x2, x21, #2
+    bl      _memcmp
+    cbnz    w0, Lcase2
+    mov     x22, x21
+    ldr     x24, [x28, #S_CACHE_N]
+    b       Lstart
+Lcase2:
+    ldr     x21, [x28, #S_KEPT_PROMPT]
+    cbz     x21, Lstart
+    cmp     x25, x21
+    b.lo    Lstart
+    adr_of  x0, newids
+    mov     x1, x26
+    lsl     x2, x21, #2
+    bl      _memcmp
+    cbnz    w0, Lstart
+    ldr     x0, [x27, #CTX_K_SLIDE]
+    ldr     x1, [x28, #S_SNAP]
+    mov32   x2, SLIDE_REGION
+    bl      _memcpy
+    ldr     x0, [x27, #CTX_V_SLIDE]
+    ldr     x1, [x28, #S_SNAP]
+    mov32   x2, SLIDE_REGION
+    add     x1, x1, x2
+    bl      _memcpy
+    mov     x22, x21
+    mov     x24, x21
+Lstart:
+    sub     x8, x25, #1
+    cmp     x24, x8
+    csel    x24, x24, x8, lo
+    str     x22, [x28, #S_CACHED]
+    mov     x0, x26
+    adr_of  x1, newids
+    lsl     x2, x25, #2
+    bl      _memcpy
+    str     x25, [x28, #S_KEPT_N]
+    stp     x25, x22, [sp]
+    ofmt    fmt_p
+    bl      oflush
+    bl      now_ns
+    str     x0, [x28, #S_T0]
+Lprefill:
+    adr_of  x8, _g_cancel
+    ldr     w8, [x8]
+    cbnz    w8, Lcancel_pre
+    sub     x0, x25, x24
+    bl      _model_block_len
+    mov     x1, x0
+    add     x0, x26, x24, lsl #2
+    mov     x2, x24
+    add     x24, x24, x1
+    cmp     x24, x25
+    cset    x3, eq
+    bl      _model_forward_block
+    cbnz    w0, Lcancel_pre
+    str     x24, [x28, #S_CACHE_N]
+    cmp     x24, x25
+    b.lo    Lprefill
+    ldr     x0, [x28, #S_SNAP]
+    ldr     x1, [x27, #CTX_K_SLIDE]
+    mov32   x2, SLIDE_REGION
+    bl      _memcpy
+    ldr     x0, [x28, #S_SNAP]
+    mov32   x2, SLIDE_REGION
+    add     x0, x0, x2
+    ldr     x1, [x27, #CTX_V_SLIDE]
+    bl      _memcpy
+    str     x25, [x28, #S_KEPT_PROMPT]
+    bl      now_ns
+    str     x0, [x28, #S_T1]
+
+    adr_of  x0, counts
+    mov32   x1, (VOCAB * 2)
+    bl      _bzero
+    ldr     x8, [x28, #S_MASKED]
+    cbz     x8, Ldecode
+    adr_of  x0, mask
+    mov     w1, #0xff
+    mov     x2, #MASK_BYTES
+    bl      _memset
+Ldecode:
+    ldr     x8, [x28, #S_GEN]
+    ldr     x9, [x28, #S_MAX]
+    cmp     x8, x9
+    b.hs    Lstop0
+    ldr     x8, [x28, #S_MASKED]
+    cbz     x8, Lsample
+    ofmt    fmt_need
+    bl      oflush
+    bl      rd_line
+    tbnz    x0, #63, Lexit
+    adr_of  x19, lbuf
+    ldrb    w8, [x19]
+    cmp     w8, #CH_M
+    b.ne    Lcancel
+    ldrb    w8, [x19, #1]
+    cmp     w8, #CH_SPACE
+    b.ne    Lcancel
+    add     x0, x19, #2
+    mov     x1, #0
+    mov     w2, #10
+    bl      _strtol
+    cbz     x0, Lsample
+    mov     x8, #MASK_BYTES
+    cmp     x0, x8
+    b.ne    Lcancel
+    mov     x1, x0
+    adr_of  x0, mask
+    bl      rd_bytes
+    cbz     w0, Lexit
+Lsample:
+    ldr     x19, [x27, #CTX_LOGITS]
+    mov     x0, x19
+    adr_of  x1, counts
+    mov32   x2, VOCAB
+    ldr     s0, [x28, #S_PRES]
+    ldr     s1, [x28, #S_FREQ]
+    bl      _apply_penalties
+    ldr     x8, [x28, #S_MASKED]
+    cbz     x8, Llogprobs
+    mov     x0, x19
+    adr_of  x1, mask
+    mov32   x2, VOCAB
+    bl      _apply_mask
+Llogprobs:
+    ldr     x21, [x28, #S_LP]
+    tbnz    x21, #63, Lpick
+    mov     x0, x19
+    mov32   x1, VOCAB
+    mov     x2, x21
+    adr_of  x3, lp_ids
+    adr_of  x4, lp_vals
+    bl      _top_logprobs
+    str     s0, [x28, #S_LSE]
+Lpick:
+    mov     x0, x19
+    mov32   x1, VOCAB
+    ldr     s0, [x28, #S_TEMP]
+    ldr     s1, [x28, #S_TOPP]
+    ldr     x2, [x28, #S_TOPK]
+    add     x3, x28, #S_SEED
+    bl      _sample_token
+    sxtw    x20, w0
+    stop_if x20, TOK_EOS, Lstop_tok
+    stop_if x20, TOK_USER, Lstop_tok
+    stop_if x20, TOK_OBSERVATION, Lstop_tok
+    stop_if x20, TOK_DEVELOPER, Lstop_tok
+    adr_of  x1, fmt_t0
+    tbnz    x21, #63, Lemit_t
+    adr_of  x1, fmt_t
+    ldr     s0, [x19, x20, lsl #2]
+    ldr     s1, [x28, #S_LSE]
+    fsub    s0, s0, s1
+Lemit_t:
+    mov     x0, x20
+    bl      emit
+    mov     x22, #0
+Lalts:
+    cmp     x22, x21
+    b.ge    Lalts_done
+    adr_of  x8, lp_ids
+    ldrsw   x0, [x8, x22, lsl #2]
+    adr_of  x8, lp_vals
+    ldr     s0, [x8, x22, lsl #2]
+    adr_of  x1, fmt_a
+    bl      emit
+    add     x22, x22, #1
+    b       Lalts
+Lalts_done:
+    bl      oflush
+    ldr     x8, [x28, #S_KEPT_N]
+    str     w20, [x26, x8, lsl #2]
+    add     x8, x8, #1
+    str     x8, [x28, #S_KEPT_N]
+    adr_of  x9, counts
+    ldrh    w10, [x9, x20, lsl #1]
+    mov     w11, #0xffff
+    cmp     w10, w11
+    cinc    w10, w10, ne
+    strh    w10, [x9, x20, lsl #1]
+    ldr     x9, [x28, #S_GEN]
+    add     x9, x9, #1
+    str     x9, [x28, #S_GEN]
+    ldr     x10, [x28, #S_MAX]
+    cmp     x9, x10
+    b.hs    Lstop0
+    cmp     x8, x23
+    b.hs    Lstop0
+    adr_of  x9, _g_cancel
+    ldr     w9, [x9]
+    cbnz    w9, Lcancel
+    mov     x0, x20
+    sub     x1, x8, #1
+    mov     x2, #1
+    bl      _model_forward
+    ldr     x8, [x28, #S_KEPT_N]
+    str     x8, [x28, #S_CACHE_N]
+    b       Ldecode
+
+Lstop_tok:
+    str     x20, [x28, #S_STOP]
+    b       Lend
+Lstop0:
+    str     xzr, [x28, #S_STOP]
+    b       Lend
+Lcancel_pre:
+    bl      now_ns
+    str     x0, [x28, #S_T1]
+Lcancel:
+    str     xzr, [x28, #S_KEPT_N]
+    str     xzr, [x28, #S_KEPT_PROMPT]
+    str     xzr, [x28, #S_CACHE_N]
+    mov     x8, #-1
+    str     x8, [x28, #S_STOP]
+Lend:
+    bl      now_ns
+    ldp     x9, x10, [x28, #S_T0]
+    sub     x11, x0, x10
+    sub     x10, x10, x9
+    mov32   x12, NS_PER_MS
+    udiv    x10, x10, x12
+    udiv    x11, x11, x12
+    ldr     x8, [x28, #S_STOP]
+    ldr     x9, [x28, #S_N]
+    stp     x8, x9, [sp]
+    ldr     x8, [x28, #S_CACHED]
+    ldr     x9, [x28, #S_GEN]
+    stp     x8, x9, [sp, #16]
+    stp     x10, x11, [sp, #32]
+    ofmt    fmt_e
+    bl      oflush
+    b       Lreq
+
+Lbad:
+    ofmt    fmt_bad
+    b       Lerr
+Llong:
+    ofmt    fmt_long
+    b       Lerr
+Lempty:
+    ofmt    fmt_empty
+Lerr:
+    bl      oflush
+    b       Lreq
+
+Lexit:
+    ldp     x27, x28, [sp, #160]
+    ldp     x25, x26, [sp, #144]
+    ldp     x23, x24, [sp, #128]
+    ldp     x21, x22, [sp, #112]
+    ldp     x19, x20, [sp, #96]
+    ldp     x29, x30, [sp, #176]
+    add     sp, sp, #192
+    ret
