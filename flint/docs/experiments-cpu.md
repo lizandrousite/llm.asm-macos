@@ -1,104 +1,58 @@
 # CPU experiments
 
-Record of what was tried on the CPU path, with numbers, and whether it was kept.
+Measured changes to the CPU path of the Flint engine. Current design: [../README.md](../README.md); GPU work: [experiments-gpu.md](experiments-gpu.md).
 
-Unless noted: Apple M4 Pro, 48 GB, High Power mode, 10 threads. Decode is one token per step on the CPU; prefill figures marked "CPU" are with `--no-gpu`.
+Unless noted: Apple M4 Pro, 48 GB, High Power mode, 10 threads. "CPU prefill" means `--no-gpu`. On 2026-12-02 decode is 114.2-114.5 tok/s and CPU prefill 141.6 tok/s.
 
-## Current state (2026-12-02)
+## Exact fp32 kernel
 
-- Decode: 114.2-114.5 tok/s.
-- CPU-only prefill: 141.6 tok/s; CPU-only decode: 111.8 tok/s.
-- Conclusion: CPU decode is at its ceiling near 115 tok/s. The remaining gap to `rec serve` (133-151 tok/s decode) is a GPU decode question; see [experiments-gpu.md](experiments-gpu.md).
+Nibbles expanded to floats, fp32 multiply-add. Logit cosine against an fp32 MLX reference: 1.000000 at 14 prompt tokens, 0.999992 at 300, 0.999975 at 2000. Decode 12-20 tok/s (Low Power mode). Kept as the correctness reference.
 
-## Reference kernel
+## fp16 cache
 
-- Exact fp32 4-bit kernel: nibbles expanded to floats, then fp32 multiply-add.
-- Logits cosine against an fp32 MLX reference: 1.000000 on the 14-token prompt, 0.999992 on 300 tokens, 0.999975 on 2000 tokens.
-- Speed: 12-20 tok/s, measured in Low Power mode.
-- Kept as the correctness reference; replaced by the integer kernel for speed.
-
-## Cache precision
-
-- fp16 key/value cache: layer-48 residual error 1.9e-2 against the fp32 reference.
-- Rounding q to fp16 as well moves that error by 3.0e-2.
-- Accepted: logits and greedy tokens match the reference.
+The key/value cache in fp16 gives a layer-48 residual error of 1.9e-2 against the fp32 reference; rounding q to fp16 as well moves it by 3.0e-2. Logits and greedy tokens still match the reference. Kept.
 
 ## Integer kernel
 
-- Tried: activations quantized to one int8 per group of 64, and per group of 32. Both kept logits cosine about 0.99998, but greedy output diverged at the 2nd token. Dropped.
-- Kept: two int8 parts per input, the rounded value and the rounding residual scaled by 254 (about 15 bits of precision); 8 `usdot` (i8mm) per row per group. Code: `matmul4_prep`, `matmul4_rows` in `src/matmul4.S`.
-- Single thread: 3.3 -> 20.8 GB/s.
-- Decode: 19.1 -> 31.8 tok/s (Low Power mode, noisy).
-- A later pass reached 31.5 GB/s single thread (details not recorded).
+One int8 per activation group, of 64 or of 32 inputs, kept logit cosine near 0.99998, but greedy output split at the 2nd token. Dropped.
+
+Two int8 parts per input, the rounded value and its residual scaled by 254 (about 15 bits), with 8 `usdot` per row per group (`matmul4_prep`, `matmul4_rows` in `src/matmul4.S`): one thread went from 3.3 to 20.8 GB/s and decode from 19.1 to 31.8 tok/s in Low Power mode; a later pass reached 31.5 GB/s. Kept.
 
 ## Power mode and thread count
 
-- Same binary: Low Power mode about 40 tok/s decode, High Power mode about 100 tok/s.
-- `-t 10` (the P-core count) is best; `-t 11` and `-t 12` give 73-83 tok/s because work lands on efficiency cores.
-- The engine default is `hw.perflevel0.physicalcpu`; `scripts/prepare.sh` warns when the power mode is not High Power.
+Decode: about 40 tok/s in Low Power mode, about 100 tok/s in High Power mode. `-t 10`, the P-core count, is fastest; `-t 11` and `-t 12` drop to 73-83 tok/s because work lands on efficiency cores. Hence the default of one thread per P-core, and the High Power warning in `scripts/prepare.sh`.
 
-## Decode profile at about 100 tok/s
+## Decode profile
 
-10.5 ms per token:
+At about 100 tok/s, 10.5 ms per token: expert gate+up 27%, q/k/v projections 15%, expert down 15%, o_proj 14%, attention 12%, output head 7%, router 5%, serial rest 5%. Matrix products ran at 140-170 GB/s.
 
-- Expert gate+up products: 27%.
-- q/k/v projections: 15%.
-- Expert down products: 15%.
-- o_proj: 14%.
-- Attention: 12%.
-- Output head: 7%.
-- Router: 5%.
-- Serial rest: 5%.
-- Matrix products ran at 140-170 GB/s.
+## Thread pool
 
-## Matrix job size
+- Job chunks of 4 rows changed nothing; 64 were slower. Dropped.
+- Each grab takes a quarter of the remaining range, by the owner or a thief (`src/threads.S`): decode 102.6 to 106.9 tok/s, prefill 99.7 to 104.0 tok/s, pool wait 0.84 to 0.45 ms per token. Kept. An eighth instead of a quarter was slower (104.0 tok/s).
 
-- Job chunk 4: no change. Dropped.
-- Job chunk 64: slower. Dropped.
+## Output head only for the last prompt token
 
-## fp16 attention
+Final norm and output head run only for the last prompt token: prefill 102.7 to 110.7 tok/s. Kept.
 
-- `fmlal` (fp16 multiply, fp32 accumulate) attention: fails the 1e-5 test tolerance. Dropped.
+## Attention
 
-## Thread pool tail scheduling
-
-- Each grab takes a quarter of the remaining range, whether by the owner or a thief (`src/threads.S`).
-- Decode 102.6 -> 106.9 tok/s; prefill 99.7 -> 104.0 tok/s; pool wait 0.84 -> 0.45 ms per token.
-- An eighth instead of a quarter: slower (104.0 tok/s). Kept the quarter.
-
-## Skip the output head for prompt tokens
-
-- Final norm and output head run only for the last prompt token.
-- Prefill 102.7 -> 110.7 tok/s. Kept.
-
-## Attention split
-
-- One pass handles the 8 query heads of a key/value head; the key range is split into min(10, ceil(n/64)) blocks; partial softmax results are merged online (`attn_block`, `attn_merge` in `src/attn.S`).
-- Decode 106.1 -> 110.1 tok/s at 300 tokens of context; 106.6 -> 117.6 tok/s at 2000.
-- Attention time 1.07 -> 0.64 ms per token.
-- Layer-48 error 1.93e-2 -> 2.23e-2; it moves between 1.95e-2 and 3.4e-2 with summation order alone. Kept.
-- 64-key tiles: cosine dropped to 0.999971. Rejected.
+- `fmlal` (fp16 multiply, fp32 accumulate) failed the 1e-5 test tolerance. Dropped.
+- One pass over the 8 query heads of a key/value head, the key range split into min(10, ceil(n/64)) blocks, partial softmax results merged online (`attn_block`, `attn_merge` in `src/attn.S`): decode 106.1 to 110.1 tok/s at 300 tokens of context and 106.6 to 117.6 tok/s at 2000; attention 1.07 to 0.64 ms per token. Layer-48 error 1.93e-2 to 2.23e-2, within the 1.95e-2 to 3.4e-2 spread of summation order alone. Kept.
+- 64-key tiles lowered cosine to 0.999971. Dropped.
 
 ## Batched kernel
 
-One weight row applied to several inputs (`matmul4_rows_batch`). 10 threads, ns per (row x input):
-
-- in_dim 2048: 5.28 / 3.61 / 3.34 / 3.33 / 3.50 for 1 / 4 / 8 / 16 / 32 inputs.
-- in_dim 512: 1.27 / 1.04 / 0.90 / 0.88 / 0.89 for the same input counts.
-- One thread: 32.0 -> 28.6 at 8 inputs.
-- 2 inputs: slower than two single calls.
-- `usmmla`: half the rate of `usdot`. Not used.
+`matmul4_rows_batch` (one weight row, several inputs): on 10 threads at in_dim 2048, ns per row and input fall from 5.28 for 1 input to 3.34 for 8, and stay there up to 32; at in_dim 512, from 1.27 to 0.90. On one thread, 8 inputs went from 32.0 to 28.6 ns. Two inputs were slower than two single calls; `usmmla` ran at half the rate of `usdot` and is not used.
 
 ## Batched CPU prefill
 
-- Prompt processed in blocks of 8 tokens (`MAX_BLOCK` in `src/defs.h`), dense products batched; output bit-identical to token-by-token processing.
-- Prefill 113.7 -> 141.5 tok/s on 300 tokens; 117.3 -> 150.0 tok/s on 2000.
-- Blocks of 16: slower (138.8 vs 143.5 tok/s). Kept 8.
+Prompts processed in blocks of 8 tokens (`MAX_BLOCK` in `src/defs.h`) with batched dense products, output bit-identical to token-by-token processing: prefill 113.7 to 141.5 tok/s on 300 tokens and 117.3 to 150.0 tok/s on 2000. Kept. Blocks of 16 were slower (138.8 against 143.5 tok/s).
 
-## Decode tuning (2026-12-02)
+## Decode tuning
 
-- Router product: 0.464 -> 0.372 ms per token with job chunk 8 -> 2 and four accumulators. Kept. Alternatives, all worse: a 4-row kernel sharing input loads (0.52 ms), prefetch (0.46-0.55 ms).
-- Decode 113.9 -> 114.8 tok/s, within noise.
-- Activation quantization moved onto the thread pool: reverted (111.0 vs 114.7 tok/s; the product stages grew by the same amount).
-- Removing a pool round trip: not attempted; measured cost 0.45 us each, at most 0.25% of a token.
-- Conclusion: CPU decode is at its ceiling near 115 tok/s.
+- Router product with job chunk 2 instead of 8 and four accumulators: 0.464 to 0.372 ms per token, decode 113.9 to 114.8 tok/s (within noise). Kept. Sharing input loads across 4 rows (0.52 ms) and prefetching (0.46-0.55 ms) were worse.
+- Activation quantization on the thread pool: 111.0 against 114.7 tok/s, because the product stages grew by the same amount. Reverted.
+- A pool round trip costs 0.45 us, at most 0.25% of a token; not worth removing.
+
+Decode on the CPU is now close to its limit, about 115 tok/s.

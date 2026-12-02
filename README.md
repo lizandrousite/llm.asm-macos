@@ -1,39 +1,59 @@
 # llm.asm-macos
 
-A native macOS assembly runtime for running LLMs on Apple Silicon: an AArch64 assembly engine with a Metal GPU path.
-The two experiments below are steps toward that runtime.
+A native macOS runtime for running large language models on Apple Silicon: an AArch64 assembly engine with a Metal GPU path. To try it, go to [Quick start](#quick-start).
 
 ## Goal
 
-A working assembly and GPU engine that runs models at a low level, without spending resources on layers that are not needed: no runtime, no Python, no build that pulls in a large number of libraries.
+Run models at a low level without spending resources on layers they do not need: no language runtime, no Python, no build that pulls in a large tree of libraries. Each engine is one binary built with `clang` and `make`.
+
+## What it can do
+
+- Run Qwen3-0.6B with Q8_0 weights on the CPU, and Flint, a 40B-parameter mixture-of-experts model with 4-bit weights, on the CPU and GPU.
+- Multi-threaded CPU kernels in assembly, using the NEON dot-product and I8MM instructions.
+- Process Flint prompts on the Metal GPU, driven from assembly.
+- Serve Flint through an OpenAI-compatible HTTP server with streaming, tool calls and output constrained to a JSON schema.
+- Act as a local model for opencode.
+- Read weights in place through `mmap`: Flint's published files as they are, Qwen3's after a one-time regrouping by a small C tool.
+
+## Numbers
+
+Apple M4 Pro, 48 GB, High Power mode.
+
+Qwen3-0.6B, 2026-11-30: decode 308.71 tok/s on 10 threads (256 new tokens); prompt processing 1786.08 tok/s for a 238-token prompt on 14 threads.
+
+Flint, 10 threads, 2026-12-02:
+
+- decode about 114 tok/s;
+- prompt processing on the GPU about 530 tok/s for a 300-token prompt and about 840 tok/s for a 2000-token prompt, which takes about 2.4 s; 142 tok/s on the CPU alone;
+- first token over HTTP after about 0.66-0.70 s for a chat request of about 365 tokens, and after about 0.56-0.62 s for a small tool-call request.
 
 ## Experiments
 
-### Experiment 1: Qwen3-0.6B Q8_0, CPU only
+**Qwen3-0.6B, CPU only.** Code at the repository root. Batched prompt processing on `smmla`, a chat mode that keeps its KV cache, temperature sampling, a per-operation profiler, and parity tests against a scalar C reference. Details: [docs/qwen3.md](docs/qwen3.md).
 
-- What: Qwen3-0.6B with Q8_0 weights on the CPU, in native AArch64 assembly; code at the repository root (`src/`, `Makefile`, `scripts/`, `tests/`, `tools/`).
-- Built: a stripped Mach-O binary with multi-threaded decode, batched prefill on `smmla` (I8MM), chat with a kept KV cache, a profiler, and parity tests against a scalar C reference.
-- Result (Apple M4 Pro 48 GB, High Power): decode 308.71 tok/s on 10 threads (81 % of the memory bandwidth ceiling), prefill 1786.08 tok/s on a 238-token prompt with 14 threads.
-- Against llama.cpp CPU on the same weights: decode 1.25x on 1 thread and 2.1x to 2.5x on 14 threads, prefill 1.79x on 14 threads (238 tokens).
-- Status: working; llama.cpp is still ahead on prefill of short prompts (25 tokens) on 1 and 4 threads.
-- Details: [docs/qwen3.md](docs/qwen3.md).
+**Flint, CPU and GPU.** Code under `flint/`: the engine, a dependency-free Node server and an opencode config. Weights come straight from the MLX safetensors shards; the GPU takes prompts, the CPU decodes. Details: [flint/README.md](flint/README.md).
 
-### Experiment 2: Flint, 40B MoE with 4-bit weights, CPU and GPU
+## Quick start
 
-- What: Flint ([`RecursiveSI/flint-int4`](https://huggingface.co/RecursiveSI/flint-int4)), a 40B-parameter MoE with 4-bit weights; code under `flint/`.
-- Built: an assembly engine plus a Metal GPU path driven from an assembly host, and a Node OpenAI-compatible server with constrained decoding.
-- Result (Apple M4 Pro 48 GB, High Power, 2026-12-02): prefill 569 to 577 ms for a 300-token prompt and 2.39 s for a 2000-token prompt, decode about 114 tok/s.
-- Over HTTP against the vendor GPU runtime `rec serve`: first token 829 vs 625 ms (300 tokens) and 2630 vs 2489 ms (2000 tokens), decode 104 to 115 vs 134 to 151 tok/s.
-- Before the GPU path the first token of a 2000-token prompt took 20.1 s.
-- Status: prefill close to the vendor runtime, decode behind it.
-- Details: [flint/README.md](flint/README.md), [CPU experiments](flint/docs/experiments-cpu.md), [GPU experiments](flint/docs/experiments-gpu.md).
+Both need an Apple Silicon Mac with the Command Line Tools. Qwen3, from the repository root:
 
-## Start here
+```sh
+scripts/prepare.sh --download && make && scripts/run.sh
+```
 
-- Run Flint: `cd flint && scripts/prepare.sh --serve`.
-- Run Qwen3: `scripts/prepare.sh --download && make && scripts/run.sh`.
-- Use Flint with opencode: [flint/README.md](flint/README.md), section "Use with opencode".
-- Known risks of Flint: [flint/RISKS.md](flint/RISKS.md).
+Flint needs 32 GB of memory and Node 20 or later; the first run downloads 22.6 GB of weights, then serves on `http://127.0.0.1:11600/v1`:
+
+```sh
+cd flint && scripts/prepare.sh --serve
+```
+
+## Links
+
+- llm.asm, the project this one started from: https://github.com/alesha-pro/llm.asm
+- Flint model: https://huggingface.co/RecursiveSI/flint-int4
+- Flint announcement: https://recursive.com/updates/introducing-recursive-flint
+- rec, the Flint vendor runtime: https://github.com/recursive-oss/rec
+- opencode: https://opencode.ai
 
 ## License
 
