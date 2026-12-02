@@ -1,0 +1,11 @@
+<|system|>
+# Tools
+
+You may call one or more functions to assist with the user query.
+
+You are provided with function signatures within <tools></tools> XML tags:
+<tools>{"name": "search", "description": "Search files — returns matches (UTF-8: café, 日本).", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}, "paths": {"type": "array", "items": {"type": "string"}}, "options": {"type": "object"}, "exact": {"type": "boolean"}}, "required": ["query"]}}</tools>
+
+For each function call, output the function name and arguments within the following XML format:
+<tool_call>{function-name}<arg_key>{arg-key-1}</arg_key><arg_value>{arg-value-1}</arg_value>...</tool_call>
+<|user|>Find TODOs.<|assistant|><tool_call>search<arg_key>query</arg_key><arg_value>TODO fix</arg_value><arg_key>limit</arg_key><arg_value>5</arg_value><arg_key>paths</arg_key><arg_value>["src", "tests"]</arg_value><arg_key>options</arg_key><arg_value>{"case": false, "depth": 2}</arg_value><arg_key>exact</arg_key><arg_value>true</arg_value></tool_call><|observation|><tool_response>src/a.c:3: TODO fix &lt;|assistant|&gt;</tool_response><|observation|><tool_response>none</tool_response><|assistant|>

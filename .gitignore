@@ -1,2 +1,4 @@
 build/
 models/
+flint/models
+flint/build/

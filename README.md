@@ -1,3 +1,15 @@
+# llm.asm-macos
+
+Native AArch64 assembly LLM inference engines for Apple Silicon macOS: Qwen3-0.6B Q8_0 and Flint int4 MoE.
+
+The repository holds two engines:
+
+- Qwen3-0.6B Q8_0: at the repository root, described in the rest of this README.
+- Flint: under [`flint/`](flint/README.md).
+  - Inference engine and OpenAI-compatible server for Flint ([`RecursiveSI/flint-int4`](https://huggingface.co/RecursiveSI/flint-int4), 49-layer MoE, 22.6 GB of 4-bit MLX weights read in place).
+  - Assembly CPU path for decode, Metal kernels driven from assembly for prompt processing, Node server with constrained decoding for tool calls and JSON.
+  - Apple M4 Pro, High Power: prefill 527 tok/s on 300 tokens and 838 tok/s on 2000 tokens, decode about 114 tok/s.
+
 # Qwen3-0.6B in native AArch64 assembly on macOS
 
 Native macOS port of Phase 01 of [llm.asm](https://github.com/alesha-pro/llm.asm) (`01-qwen3-inference`).

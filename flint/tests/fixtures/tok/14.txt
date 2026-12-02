@@ -1,0 +1,1 @@
+text <think>hidden</think> more <tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call> end
