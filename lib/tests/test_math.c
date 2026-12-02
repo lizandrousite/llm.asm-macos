@@ -231,6 +231,7 @@ static void test_sample(void) {
     same(sample_token(lg, N, 0, 0.9f, 20, &rng), 300);
     same(sample_token(lg, N, -1, 0.9f, 20, &rng), 300);
     for (int i = 0; i < 100; i++) same(sample_token(lg, N, 1, 1, 1, &rng), 300);
+    lg[700] = INFINITY, same(sample_token(lg, N, 1e-40f, 0.9f, 20, &rng), 700);
 
     uint8_t bits[(N + 7) / 8] = {0};
     for (int i = 0; i < 10; i++) {

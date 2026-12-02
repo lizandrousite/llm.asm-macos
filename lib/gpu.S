@@ -478,9 +478,9 @@ _gpu_matmul4:
     ldp     x8, x22, [x29, #MM_FRAME]
     mov     x21, x7
     cmp     x22, #1
-    b.lt    Lmm_ret
+    b.lt    Lmm_ok
     cmp     x21, #1
-    b.lt    Lmm_ret
+    b.lt    Lmm_ok
     stp     w7, w8, [sp, #MM_PARAMS]
     stp     w4, w6, [sp, #MM_PARAMS + 8]
     str     w22, [sp, #MM_PARAMS + 16]
@@ -490,6 +490,9 @@ _gpu_matmul4:
     stp     x9, x9, [sp, #MM_THREADS + 8]
     cmp     x22, #MV_MAX_BATCH
     b.ls    Lmm_mv
+    mov     w0, #1
+    tst     x21, #63
+    b.ne    Lmm_ret
     add     x8, x21, #63
     lsr     x8, x8, #6
     add     x9, x22, #31
@@ -536,6 +539,8 @@ Lenc_bind:
     add     x2, sp, #MM_GRID
     add     x3, sp, #MM_THREADS
     msg     S_DISPATCH
+Lmm_ok:
+    mov     w0, #0
 Lmm_ret:
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
@@ -547,6 +552,7 @@ Lenc_unbound:
     ldr     x1, [x8, x23, lsl #3]
     load_address x0, msg_unbound
     bl      Lprint1
+    mov     w0, #1
     b       Lmm_ret
 
     .globl  _gpu_commit_wait
@@ -569,9 +575,12 @@ _gpu_commit_wait:
     mov     x1, x0
     load_address x0, msg_cmdbuf
     bl      Lprint1
+    mov     x0, #1
 Lcw_pop:
+    str     x0, [sp, #24]
     ldr     x0, [x19, #G_POOL]
     bl      _objc_autoreleasePoolPop
+    ldr     x0, [sp, #24]
     ldr     x19, [sp, #16]
     ldp     x29, x30, [sp], #32
     ret

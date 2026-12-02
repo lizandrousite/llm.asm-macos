@@ -92,7 +92,8 @@ Lsample_cum:
     fcmp    s0, s9
     b.lt    Lsample_cum
 Lsample_cum_done:
-    mov     x24, x9
+    cmp     x9, #1
+    csinc   x24, x9, xzr, hs
     ldr     x8, [x22]
     eor     x8, x8, x8, lsr #XORSHIFT_A
     eor     x8, x8, x8, lsl #XORSHIFT_B
