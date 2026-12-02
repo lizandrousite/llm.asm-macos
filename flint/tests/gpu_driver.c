@@ -11,14 +11,14 @@ extern unsigned char g_ctx[];
 int model_load(const char *dir, long ctx_tokens, long threads);
 void matmul4_prep(const float *x, long in_dim, void *prep);
 void matmul4_rows(const uint8_t *w, const uint16_t *scales, const uint16_t *biases, const void *prep, float *out, long row0, long row1, long in_dim);
-int gpu_init(void);
+int gpu_init(void *const *bases, const long *lens, long n, const void *cache_lo, const void *cache_hi);
 void *gpu_alloc(long bytes);
 void gpu_begin(void);
 void gpu_matmul4(const uint8_t *w, const uint16_t *scales, const uint16_t *biases, const float *x, long x_stride, float *out, long out_stride, long rows, long in_dim, long nbatch);
 void gpu_commit_wait(void);
-void gpu_router(const uint16_t *w, const float *x, float *out, long n);
+void gpu_router(const uint16_t *w, const float *x, float *out, long n, long rows, long in_dim);
 void dot_bf16_rows(const uint16_t *w, const float *x, float *out, long rows, long in_dim);
-void gpu_attn(const float *q, const _Float16 *kb, const _Float16 *vb, const _Float16 *kc, const _Float16 *vc, float *out, const void *args);
+void gpu_attn(const float *q, const _Float16 *kb, const _Float16 *vb, const _Float16 *kc, const _Float16 *vc, float *out, const void *args, long kv_heads);
 
 #define NB 256
 #define PAD 64
@@ -178,7 +178,7 @@ static void attn_case(long n, long L, long win) {
     memset(out, 0xff, n * Q_DIM * 4);
     double t0 = now();
     gpu_begin();
-    gpu_attn(q, kb, vb, kc, vc, out, &a);
+    gpu_attn(q, kb, vb, kc, vc, out, &a, N_KV_HEADS);
     gpu_commit_wait();
     double t = now() - t0, e = maxrel(out, Q_DIM, ref, Q_DIM, n, 1);
     printf("%s attention n %ld prefix %ld window %ld, %.2f ms: vs exact %.2e\n", pass(e < 1e-4), n, L, win, t * 1e3, e);
@@ -201,7 +201,7 @@ static void router_case(long layer, long n) {
     memset(out, 0xff, n * N_EXPERTS * 4);
     double t0 = now();
     gpu_begin();
-    gpu_router(w, x, out, n);
+    gpu_router(w, x, out, n, N_EXPERTS, DIM);
     gpu_commit_wait();
     double t = now() - t0, e = maxrel(out, N_EXPERTS, ref, N_EXPERTS, n, 1), ec = maxrel(out, N_EXPERTS, cpu, N_EXPERTS, n, 1);
     printf("%s L%ld router n %ld, %.2f ms: max|d|/max|ref| vs exact %.2e vs cpu %.2e\n", pass(e < 1e-5), layer, n, t * 1e3, e, ec);
@@ -231,7 +231,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     double t0 = now();
-    if (gpu_init()) {
+    if (gpu_init((void *const *)(g_ctx + CTX_SHARD), (const long *)(g_ctx + CTX_SHARD_LEN), N_SHARDS, ctxp(CTX_K_FULL), (const char *)ctxp(CTX_ARENA) + (long)ctxp(CTX_ARENA_SIZE))) {
         printf("FAIL gpu_init\n");
         return 1;
     }

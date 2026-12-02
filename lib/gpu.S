@@ -1,4 +1,4 @@
-#include "defs.h"
+#include "lib.h"
 
 #define S_NEWQUEUE 0
 #define S_STRUTF8 1
@@ -87,7 +87,7 @@ kernel_names:
     .asciz  "attn"
     .asciz  "rt"
 metal_src:
-    .incbin "src/gpu.metal"
+    .incbin "gpu.metal"
     .byte   0
 
     .section __TEXT,__cstring
@@ -209,11 +209,14 @@ Lfind_miss:
     .globl  _gpu_init
     .p2align 2
 _gpu_init:
-    stp     x29, x30, [sp, #-80]!
+    stp     x29, x30, [sp, #-128]!
     mov     x29, sp
     stp     x19, x20, [sp, #16]
     stp     x21, x22, [sp, #32]
     stp     x23, x24, [sp, #48]
+    stp     x0, x1, [sp, #80]
+    stp     x2, x3, [sp, #96]
+    str     x4, [sp, #112]
     load_address x19, gpu_state
     load_address x20, sel_names
     add     x21, x19, #G_SEL
@@ -290,22 +293,22 @@ Linit_pipe:
     msg     S_RELEASE
     bl      _getpagesize
     sub     x24, x0, #1
-    load_address x21, _g_ctx
+    ldp     x21, x23, [sp, #80]
     mov     x22, #0
 Linit_shard:
+    ldr     x8, [sp, #96]
+    cmp     x22, x8
+    b.hs    Linit_cache
     ldr     x0, [x21, x22, lsl #3]
-    add     x8, x21, #CTX_SHARD_LEN
-    ldr     x1, [x8, x22, lsl #3]
+    ldr     x1, [x23, x22, lsl #3]
     add     x1, x1, x24
     bic     x1, x1, x24
     bl      Lwrap
     cbz     x0, Linit_shard_fail
     add     x22, x22, #1
-    cmp     x22, #N_SHARDS
-    b.lo    Linit_shard
-    ldr     x8, [x21, #CTX_K_FULL]
-    ldp     x1, x9, [x21, #CTX_ARENA]
-    add     x1, x1, x9
+    b       Linit_shard
+Linit_cache:
+    ldp     x8, x1, [sp, #104]
     bic     x0, x8, x24
     sub     x1, x1, x0
     add     x1, x1, x24
@@ -321,7 +324,7 @@ Linit_ret:
     ldp     x19, x20, [sp, #16]
     ldp     x21, x22, [sp, #32]
     ldp     x23, x24, [sp, #48]
-    ldp     x29, x30, [sp], #80
+    ldp     x29, x30, [sp], #128
     ret
 Linit_no_device:
     load_address x0, msg_no_device
@@ -427,7 +430,7 @@ _gpu_attn:
     ldr     w8, [x6]
     add     x8, x8, #7
     lsr     x8, x8, #3
-    mov     x9, #N_KV_HEADS
+    mov     x9, x7
     stp     x8, x9, [sp, #MM_GRID]
     mov     x9, #1
     str     x9, [sp, #MM_GRID + 16]
@@ -446,13 +449,11 @@ _gpu_router:
     enc_enter
     stp     x0, x1, [sp, #MM_ARGS]
     str     x2, [sp, #MM_ARGS + 16]
-    mov     w8, #N_EXPERTS
-    mov     w9, #DIM
-    stp     w8, w9, [sp, #MM_PARAMS]
-    stp     w9, w8, [sp, #MM_PARAMS + 8]
+    stp     w4, w5, [sp, #MM_PARAMS]
+    stp     w5, w4, [sp, #MM_PARAMS + 8]
     str     w3, [sp, #MM_PARAMS + 16]
     load_address x19, gpu_state
-    mov     x8, #(N_EXPERTS / 64)
+    lsr     x8, x4, #6
     add     x9, x3, #31
     lsr     x9, x9, #5
     stp     x8, x9, [sp, #MM_GRID]

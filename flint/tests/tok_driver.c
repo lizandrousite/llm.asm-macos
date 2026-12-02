@@ -3,7 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-int tok_load(const char *dir);
+#include "../src/defs.h"
+
+int tok_load(const char *dir, long vocab);
 long tok_encode(const uint8_t *text, long nbytes, int *ids, long max_ids);
 long tok_bytes(int id, const uint8_t **bytes);
 
@@ -44,7 +46,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     fclose(f);
-    if (tok_load(argv[1]))
+    if (tok_load(argv[1], VOCAB))
         return 1;
     long k = tok_encode(text, n, ids, n + 1);
     if (k < 0) {

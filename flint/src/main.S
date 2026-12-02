@@ -383,6 +383,7 @@ Lmain_no_gpu:
     bl      _dprintf
 Lmain_cpu_only:
     ldr     x0, [options, #OPT_MODEL]
+    mov_vocab x1
     bl      _tok_load
     load_address x8, error_tokenizer
     cmp     w0, #0

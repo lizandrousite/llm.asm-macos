@@ -10,8 +10,8 @@ void rmsnorm_f32(float *out, const float *x, const float *w, long n, float eps);
 void vec_add_f32(float *a, const float *b, long n);
 void saxpy_f32(float *y, const float *x, long n, float a);
 void sigmoid_f32(float *x, long n);
-void rope_half_f32(float *x, const float *cos64, const float *sin64);
-void top6(const float *scores, int *idx, float *weights);
+void rope_half_f32(float *x, const float *cos, const float *sin, long half);
+void topk_route(const float *scores, int *idx, float *weights, long n, long k);
 void attn_block(const float *q, const uint16_t *k, const uint16_t *v, long n, float *part);
 void attn_merge(const float *parts, long nb, const float *sinks, float *out);
 int sample_token(const float *logits, long n, float temp, float top_p, long top_k, uint64_t *rng);
@@ -139,7 +139,7 @@ static void test_elementwise(void) {
     }
     fill(x, 128, -2, 2);
     memcpy(y, x, sizeof x);
-    rope_half_f32(y, c, s);
+    rope_half_f32(y, c, s, 64);
     for (int i = 0; i < 64; i++) {
         near(y[i], (double)x[i] * c[i] - (double)x[i + 64] * s[i], 1);
         near(y[i + 64], (double)x[i] * s[i] + (double)x[i + 64] * c[i], 1);
@@ -147,7 +147,7 @@ static void test_elementwise(void) {
     report("rope_half_f32");
 }
 
-static void test_top6(void) {
+static void test_topk_route(void) {
     float sc[256], wt[6];
     int idx[6], ref[6];
     for (int round = 0; round < 50; round++) {
@@ -156,7 +156,7 @@ static void test_top6(void) {
             sc[200] = sc[100] = sc[7] = 0.999f;
             sc[3] = sc[250] = 0.998f;
         }
-        top6(sc, idx, wt);
+        topk_route(sc, idx, wt, 256, 6);
         ref_topk(sc, 256, 6, 0, ref);
         for (int i = 1; i < 6; i++)
             for (int j = i; j > 0 && ref[j - 1] > ref[j]; j--) {
@@ -171,7 +171,7 @@ static void test_top6(void) {
             near(wt[i], sc[ref[i]] / sum, 1e-3);
         }
     }
-    report("top6");
+    report("topk_route");
 }
 
 static void test_attn(void) {
@@ -315,7 +315,7 @@ static void test_logit_ops(void) {
 
 int main(void) {
     test_elementwise();
-    test_top6();
+    test_topk_route();
     test_attn();
     test_sample();
     test_logit_ops();

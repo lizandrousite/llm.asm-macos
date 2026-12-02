@@ -1,4 +1,4 @@
-#include "defs.h"
+#include "lib.h"
 
 #define exp_reduce   v16
 #define exp_lo       v17
@@ -228,8 +228,8 @@ Lsigmoid_done:
     .globl  _rope_half_f32
     .p2align 4
 _rope_half_f32:
-    add     x10, x0, #(ROPE_HALF * 4)
-    mov     x13, #(ROPE_HALF / 4)
+    add     x10, x0, x3, lsl #2
+    lsr     x13, x3, #2
 Lrope_half_quad:
     ldr     q0, [x0]
     ldr     q1, [x10]
@@ -330,59 +330,61 @@ Ltopk_done:
     mov     x0, x9
     ret
 
-    .globl  _top6
+    .globl  _topk_route
     .p2align 4
-_top6:
-    stp     x29, x30, [sp, #-64]!
+_topk_route:
+    stp     x29, x30, [sp, #-48]!
     mov     x29, sp
     stp     x19, x20, [sp, #16]
-    str     x21, [sp, #32]
+    stp     x21, x22, [sp, #32]
     mov     x19, x0
     mov     x20, x1
     mov     x21, x2
-    mov     x1, #N_EXPERTS
-    mov     x2, #TOP_EXPERTS
-    add     x3, sp, #40
+    mov     x22, x4
+    mov     x1, x3
+    mov     x2, x4
+    mov     x3, x21
     mov     x4, x20
     mov     x5, #0
     bl      _topk_f32
     movi    d0, #0
     mov     x9, #0
-Ltop6_sum:
-    add     x10, sp, #40
-    ldr     s1, [x10, x9, lsl #2]
+Ltop_sum:
+    ldr     s1, [x21, x9, lsl #2]
     fadd    s0, s0, s1
     add     x9, x9, #1
-    cmp     x9, #TOP_EXPERTS
-    b.lo    Ltop6_sum
+    cmp     x9, x22
+    b.lo    Ltop_sum
     mov     x9, #1
-Ltop6_outer:
+Ltop_outer:
+    cmp     x9, x22
+    b.hs    Ltop_sorted
     ldr     w10, [x20, x9, lsl #2]
     mov     x11, x9
-Ltop6_inner:
-    cbz     x11, Ltop6_insert
+Ltop_inner:
+    cbz     x11, Ltop_insert
     sub     x12, x11, #1
     ldr     w13, [x20, x12, lsl #2]
     cmp     w13, w10
-    b.le    Ltop6_insert
+    b.le    Ltop_insert
     str     w13, [x20, x11, lsl #2]
     mov     x11, x12
-    b       Ltop6_inner
-Ltop6_insert:
+    b       Ltop_inner
+Ltop_insert:
     str     w10, [x20, x11, lsl #2]
     add     x9, x9, #1
-    cmp     x9, #TOP_EXPERTS
-    b.lo    Ltop6_outer
+    b       Ltop_outer
+Ltop_sorted:
     mov     x9, #0
-Ltop6_weight:
+Ltop_weight:
     ldrsw   x10, [x20, x9, lsl #2]
     ldr     s1, [x19, x10, lsl #2]
     fdiv    s1, s1, s0
     str     s1, [x21, x9, lsl #2]
     add     x9, x9, #1
-    cmp     x9, #TOP_EXPERTS
-    b.lo    Ltop6_weight
-    ldr     x21, [sp, #32]
+    cmp     x9, x22
+    b.lo    Ltop_weight
+    ldp     x21, x22, [sp, #32]
     ldp     x19, x20, [sp, #16]
-    ldp     x29, x30, [sp], #64
+    ldp     x29, x30, [sp], #48
     ret

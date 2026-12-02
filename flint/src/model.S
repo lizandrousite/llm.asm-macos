@@ -358,6 +358,7 @@ Lheads_one:
     mov     x0, x19
     mov     x1, x23
     add     x2, x23, #(ROPE_HALF * 4)
+    mov     x3, #ROPE_HALF
     bl      _rope_half_f32
 Lheads_next:
     add     x19, x19, #HEAD_BYTES
@@ -610,7 +611,9 @@ Lmoe:
     ldr     x0, [x19, #CTX_ROUTER]
     tokp    x1, CTX_TOP_IDX, CACHE_LINE
     tokp    x2, CTX_TOP_W, CACHE_LINE
-    bl      _top6
+    mov     x3, #N_EXPERTS
+    mov     x4, #TOP_EXPERTS
+    bl      _topk_route
     tok_next Lroute
     prof_lap PROF_ROUTER
 
@@ -803,6 +806,13 @@ _model_gpu_init:
     stp     x29, x30, [sp, #-32]!
     mov     x29, sp
     stp     x19, x20, [sp, #16]
+    load_address x9, _g_ctx
+    add     x0, x9, #CTX_SHARD
+    add     x1, x9, #CTX_SHARD_LEN
+    mov     x2, #N_SHARDS
+    ldr     x3, [x9, #CTX_K_FULL]
+    ldp     x4, x10, [x9, #CTX_ARENA]
+    add     x4, x4, x10
     bl      _gpu_init
     cbnz    w0, Lmgi_fail
     load_address x19, gb_sizes
@@ -1135,6 +1145,7 @@ Lgat_args:
     ldr     x4, [x20, #LR_V_CACHE]
     add     x4, x4, x12
     ldr     x5, [x19, #GB_ATT]
+    mov     x7, #N_KV_HEADS
     bl      _gpu_attn
     ldp     x29, x30, [sp], #16
     ret
@@ -1245,7 +1256,9 @@ Lgt_sel:
     gtok    x0, GB_ROUTER, ROUTER_SHIFT
     gtok    x1, GB_TOP, TOP_SHIFT
     add     x2, x1, #TOP_W
-    bl      _top6
+    mov     x3, #N_EXPERTS
+    mov     x4, #TOP_EXPERTS
+    bl      _topk_route
     job_next Lgt
 
     .p2align 4
@@ -1428,6 +1441,8 @@ Lg_moe:
     ldr     x1, [x19, #GB_H]
     ldr     x2, [x19, #GB_ROUTER]
     mov     x3, x22
+    mov     x4, #N_EXPERTS
+    mov     x5, #DIM
     bl      _gpu_router
     gwait   GP_FFN
     mov     x1, x20

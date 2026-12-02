@@ -1,4 +1,4 @@
-#include "defs.h"
+#include "lib.h"
 
 #define HDR_SIZE 64
 #define HDR_NTOK 0
@@ -62,6 +62,7 @@ _tok_load:
     mov     x29, sp
     stp     x19, x20, [sp, #16]
     stp     x21, x22, [sp, #32]
+    mov     x22, x1
     sub     sp, sp, #LOAD_FRAME
     add     x9, sp, #PATH_AT
     mov     x10, #0
@@ -104,9 +105,7 @@ Lload_name:
     cmn     x21, #1
     b.eq    Lload_map_fail
     ldr     x9, [x21, #HDR_NTOK]
-    mov     x10, #(VOCAB & 0xFFFF)
-    movk    x10, #(VOCAB >> 16), lsl #16
-    cmp     x9, x10
+    cmp     x9, x22
     b.ne    Lload_bad
     ldr     x10, [x21, #HDR_ADDED]
     ldr     x11, [x21, #HDR_NADDED]
