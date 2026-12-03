@@ -20,7 +20,8 @@
 #define T_NADDED 56
 #define T_ARENA 64
 #define T_CAP 72
-#define T_SIZE 80
+#define T_FIRST 80
+#define T_SIZE 112
 
 #define HT_KEY 0
 #define HT_MERGED 8
@@ -132,6 +133,25 @@ Lload_name:
     add     x9, x9, x21
     str     x9, [x12, #T_ADDED]
     str     x11, [x12, #T_NADDED]
+    add     x13, x12, #T_FIRST
+    stp     xzr, xzr, [x13]
+    stp     xzr, xzr, [x13, #16]
+    ldr     x14, [x12, #T_OFFS]
+    ldr     x15, [x12, #T_BYTES]
+    mov     x1, #1
+Lload_first:
+    cbz     x11, Lload_first_done
+    sub     x11, x11, #1
+    ldr     w16, [x9, x11, lsl #2]
+    ldr     w16, [x14, x16, lsl #2]
+    ldrb    w16, [x15, x16]
+    lsr     x17, x16, #6
+    ldr     x0, [x13, x17, lsl #3]
+    lsl     x2, x1, x16
+    orr     x0, x0, x2
+    str     x0, [x13, x17, lsl #3]
+    b       Lload_first
+Lload_first_done:
     mov     w0, #0
     b       Lload_ret
 Lload_long:
@@ -198,7 +218,8 @@ _tok_encode:
     cmp     x20, #0
     b.le    Lenc_ret
     load_address x26, tk_state
-    lsl     x27, x20, #3
+    add     x27, x20, x20, lsl #2
+    lsl     x27, x27, #3
     add     x27, x27, #4, lsl #12
     and     x27, x27, #~ARENA_PAGE_MASK
     ldr     x1, [x26, #T_CAP]
@@ -233,6 +254,11 @@ Lenc_scan:
     add     x13, x19, x24
     sub     x14, x20, x24
     ldrb    w15, [x13]
+    lsr     x0, x15, #6
+    add     x1, x26, #T_FIRST
+    ldr     x1, [x1, x0, lsl #3]
+    lsr     x1, x1, x15
+    tbz     x1, #0, Lenc_no_added
     mov     x0, #0
 Lenc_try:
     cmp     x0, x10
@@ -302,19 +328,20 @@ Lenc_fail:
 #define input        x0
 #define count        x1
 #define tokens       x2
-#define byte_to_tok  x4
+#define next_of      x3
+#define prev_of      x4
 #define merge_table  x5
 #define slot_mask    x6
 #define fib_mult     x7
-#define best_rank    w8
-#define best_merged  w9
-#define best_index   x10
-#define index        x11
+#define heap         x8
+#define heap_len     x9
+#define pos          x10
+#define right        x11
 #define pair_key     x12
 #define slot         x13
 #define entry        x14
-#define pair_count   x15
-#define entry_rank   w16
+#define rank         w15
+#define merged       w16
 #define scratch      x17
 
     .p2align 4
@@ -346,82 +373,91 @@ Lseg_first:
     add     input, x27, x10
     sub     count, x11, x10
     add     tokens, x9, x20, lsl #2
-    ldr     byte_to_tok, [x26, #T_B2T]
+    add     next_of, x9, x20, lsl #3
+    add     prev_of, next_of, x20, lsl #2
+    add     heap, x9, x20, lsl #4
+    ldr     x13, [x26, #T_B2T]
     ldr     merge_table, [x26, #T_HT]
     ldr     slot_mask, [x26, #T_MASK]
     mov     fib_mult, #HT_FIB_W0
     movk    fib_mult, #HT_FIB_W1, lsl #16
     movk    fib_mult, #HT_FIB_W2, lsl #32
     movk    fib_mult, #HT_FIB_W3, lsl #48
-    mov     index, #0
-Lbpe_bytes:
-    cmp     index, count
-    b.hs    Lbpe_merge
-    ldrb    w12, [input, index]
-    ldr     w12, [byte_to_tok, x12, lsl #2]
-    str     w12, [tokens, index, lsl #2]
-    add     index, index, #1
-    b       Lbpe_bytes
-Lbpe_merge:
-    cmp     count, #2
-    b.lo    Lbpe_done
-    mov     best_rank, #-1
-    mov     index, #0
-    sub     pair_count, count, #1
-Lbpe_pair:
-    add     scratch, tokens, index, lsl #2
-    ldp     w12, w13, [scratch]
-    orr     pair_key, x13, x12, lsl #32
-    mul     slot, pair_key, fib_mult
-    lsr     slot, slot, #HT_HASH_SHIFT
-Lbpe_probe:
-    add     entry, merge_table, slot, lsl #HT_ENTRY_SHIFT
-    ldr     entry_rank, [entry, #HT_RANK]
-    cmn     entry_rank, #1
-    b.eq    Lbpe_next_pair
-    ldr     scratch, [entry, #HT_KEY]
-    cmp     scratch, pair_key
-    b.eq    Lbpe_found
-    add     slot, slot, #1
-    and     slot, slot, slot_mask
-    b       Lbpe_probe
-Lbpe_found:
-    cmp     entry_rank, best_rank
-    b.hs    Lbpe_next_pair
-    mov     best_rank, entry_rank
-    ldr     best_merged, [entry, #HT_MERGED]
-    mov     best_index, index
-Lbpe_next_pair:
-    add     index, index, #1
-    cmp     index, pair_count
-    b.lo    Lbpe_pair
-    cmn     best_rank, #1
-    b.eq    Lbpe_done
-    str     best_merged, [tokens, best_index, lsl #2]
-    add     index, best_index, #2
-Lbpe_shift:
-    cmp     index, count
-    b.hs    Lbpe_shifted
-    ldr     w12, [tokens, index, lsl #2]
-    sub     scratch, index, #1
-    str     w12, [tokens, scratch, lsl #2]
-    add     index, index, #1
-    b       Lbpe_shift
-Lbpe_shifted:
-    sub     count, count, #1
-    b       Lbpe_merge
-Lbpe_done:
-    add     x9, x23, count
-    cmp     x9, x22
-    b.gt    Lseg_fail
-    mov     index, #0
     cbz     count, Lseg_next
+    mov     pos, #0
+Lbpe_bytes:
+    ldrb    w12, [input, pos]
+    ldr     w12, [x13, x12, lsl #2]
+    str     w12, [tokens, pos, lsl #2]
+    add     x14, pos, #1
+    str     w14, [next_of, pos, lsl #2]
+    sub     w12, w10, #1
+    str     w12, [prev_of, pos, lsl #2]
+    mov     pos, x14
+    cmp     pos, count
+    b.lo    Lbpe_bytes
+    mov     heap_len, #0
+    mov     pos, #0
+Lbpe_seed:
+    bl      Lbpe_offer
+    add     pos, pos, #1
+    cmp     pos, count
+    b.lo    Lbpe_seed
+Lbpe_pop:
+    cbz     heap_len, Lbpe_done
+    ldr     pair_key, [heap]
+    sub     heap_len, heap_len, #1
+    ldr     x0, [heap, heap_len, lsl #3]
+    mov     x13, #0
+Lbpe_down:
+    lsl     x14, x13, #1
+    add     x14, x14, #1
+    cmp     x14, heap_len
+    b.hs    Lbpe_put
+    ldr     scratch, [heap, x14, lsl #3]
+    add     x15, x14, #1
+    cmp     x15, heap_len
+    b.hs    Lbpe_child
+    ldr     x16, [heap, x15, lsl #3]
+    cmp     x16, scratch
+    csel    x14, x15, x14, lo
+    csel    scratch, x16, scratch, lo
+Lbpe_child:
+    cmp     scratch, x0
+    b.hs    Lbpe_put
+    str     scratch, [heap, x13, lsl #3]
+    mov     x13, x14
+    b       Lbpe_down
+Lbpe_put:
+    str     x0, [heap, x13, lsl #3]
+    mov     w10, w12
+    lsr     x0, pair_key, #32
+    bl      Lbpe_rank
+    cmp     rank, w0
+    b.ne    Lbpe_pop
+    str     merged, [tokens, pos, lsl #2]
+    ldr     w12, [next_of, right, lsl #2]
+    str     w12, [next_of, pos, lsl #2]
+    str     w1, [next_of, right, lsl #2]
+    cmp     x12, count
+    b.hs    Lbpe_relink
+    str     w10, [prev_of, x12, lsl #2]
+Lbpe_relink:
+    bl      Lbpe_offer
+    cbz     pos, Lbpe_pop
+    ldr     w10, [prev_of, pos, lsl #2]
+    bl      Lbpe_offer
+    b       Lbpe_pop
+Lbpe_done:
+    mov     pos, #0
 Lseg_copy:
-    ldr     w12, [tokens, index, lsl #2]
+    cmp     x23, x22
+    b.ge    Lseg_fail
+    ldr     w12, [tokens, pos, lsl #2]
     str     w12, [x21, x23, lsl #2]
     add     x23, x23, #1
-    add     index, index, #1
-    cmp     index, count
+    ldr     w10, [next_of, pos, lsl #2]
+    cmp     pos, count
     b.lo    Lseg_copy
 Lseg_next:
     ldr     x3, [sp, #16]
@@ -440,4 +476,53 @@ Lseg_ret:
     ret
 Lseg_empty:
     mov     x0, #0
+    ret
+
+Lbpe_rank:
+    mov     rank, #-1
+    ldr     w11, [next_of, pos, lsl #2]
+    cmp     right, count
+    b.hs    Lbpe_rank_ret
+    ldr     w12, [tokens, pos, lsl #2]
+    ldr     w13, [tokens, right, lsl #2]
+    orr     pair_key, x13, x12, lsl #32
+    mul     slot, pair_key, fib_mult
+    lsr     slot, slot, #HT_HASH_SHIFT
+Lbpe_probe:
+    add     entry, merge_table, slot, lsl #HT_ENTRY_SHIFT
+    ldr     rank, [entry, #HT_RANK]
+    cmn     rank, #1
+    b.eq    Lbpe_rank_ret
+    ldr     scratch, [entry, #HT_KEY]
+    cmp     scratch, pair_key
+    b.eq    Lbpe_found
+    add     slot, slot, #1
+    and     slot, slot, slot_mask
+    b       Lbpe_probe
+Lbpe_found:
+    ldr     merged, [entry, #HT_MERGED]
+Lbpe_rank_ret:
+    ret
+
+Lbpe_offer:
+    mov     x0, x30
+    bl      Lbpe_rank
+    mov     x30, x0
+    cmn     rank, #1
+    b.eq    Lbpe_rank_ret
+    orr     x0, pos, x15, lsl #32
+    mov     x13, heap_len
+    add     heap_len, heap_len, #1
+Lbpe_up:
+    cbz     x13, Lbpe_place
+    sub     x14, x13, #1
+    lsr     x14, x14, #1
+    ldr     scratch, [heap, x14, lsl #3]
+    cmp     scratch, x0
+    b.ls    Lbpe_place
+    str     scratch, [heap, x13, lsl #3]
+    mov     x13, x14
+    b       Lbpe_up
+Lbpe_place:
+    str     x0, [heap, x13, lsl #3]
     ret
