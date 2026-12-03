@@ -116,8 +116,8 @@ static double run(const mat *m, long nb) {
 }
 
 static void bench(const mat *m) {
-    static const long nbs[] = {1, 8, 64, 256};
-    for (int k = 0; k < 4; k++) {
+    static const long nbs[] = {1, 2, 7, 8, 9, 31, 32, 64, 256};
+    for (int k = 0; k < 9; k++) {
         long nb = nbs[k];
         memset(m->out, 0xff, NB * m->os * 4);
         for (int i = 0; i < 10; i++) run(m, nb);

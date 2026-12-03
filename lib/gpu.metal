@@ -155,6 +155,42 @@ kernel void mv(device const uint *W [[buffer(0)]], device const ushort *S [[buff
     }
 }
 
+kernel void ms(device const uint2 *W [[buffer(0)]], device const ushort *S [[buffer(1)]], device const ushort *B [[buffer(2)]],
+               device const float *X [[buffer(3)]], device float *O [[buffer(4)]], constant P &p [[buffer(5)]],
+               uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+               uint lane [[thread_index_in_simdgroup]]) {
+    uint qd = lane / 4, fm = (qd & 4) + (lane / 2) % 4, fn = (qd & 2) * 2 + lane % 2 * 2;
+    uint G = min(p.in_dim, 8192u) / 64, nc = min((p.nb + 7) / 8, 4u), r = (tg * 4 + sg) * 8 + fm;
+    ulong rc = min(r, p.rows - 1);
+    device const uint2 *w = W + rc * (G * 4) + fn / 2;
+    device const ushort *s = S + rc * G, *b = B + rc * G;
+    device const float4 *x[4][2];
+    simdgroup_float8x8 acc[4];
+    for (uint c = 0; c < 4; c++) {
+        for (uint e = 0; e < 2; e++) x[c][e] = (device const float4 *)(X + ulong(min(c * 8 + fn + e, p.nb - 1)) * p.xs + fm * 8);
+        acc[c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+    for (uint g = 0; g < G; g++) {
+        uint2 wv = w[g * 4];
+        float sc = bf(s[g]), bi = bf(b[g]);
+        for (uint c = 0; c < 4; c++)
+            if (c < nc) {
+                float4 xv[2][2] = {{x[c][0][g * 16], x[c][0][g * 16 + 1]}, {x[c][1][g * 16], x[c][1][g * 16 + 1]}};
+                for (uint k = 0; k < 8; k++) {
+                    simdgroup_float8x8 mx, mw;
+                    mx.thread_elements()[0] = xv[0][k / 4][k % 4];
+                    mx.thread_elements()[1] = xv[1][k / 4][k % 4];
+                    mw.thread_elements()[0] = float((wv.x >> (4 * k)) & 15) * sc + bi;
+                    mw.thread_elements()[1] = float((wv.y >> (4 * k)) & 15) * sc + bi;
+                    simdgroup_multiply_accumulate(acc[c], mw, mx, acc[c]);
+                }
+            }
+    }
+    for (uint c = 0; c < 4; c++)
+        for (uint e = 0; e < 2; e++)
+            if (c * 8 + fn + e < p.nb && r < p.rows) O[ulong(c * 8 + fn + e) * p.os + r] = acc[c].thread_elements()[e];
+}
+
 #define AT 8
 #define AK 64
 #define HD 128
