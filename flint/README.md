@@ -102,7 +102,7 @@ Decode, one token per step, always runs on this path.
 
 ### GPU path
 
-`../lib/gpu.S` calls Metal from assembly through `objc_msgSend`. The kernel source `../lib/gpu.metal` is embedded with `.incbin` and compiled at startup into four pipelines: `mm` (4-bit matrix times a block of tokens), `mv` (matrix times one token), `attn` (block attention over the cache, with the sink) and `rt` (router scores).
+`../lib/gpu.S` calls Metal from assembly through `objc_msgSend`. The kernel source `../lib/gpu.metal` is embedded with `.incbin` and compiled at startup into five pipelines: `mm` (4-bit matrix times a block of more than 16 tokens), `ms` (matrix times 2 to 16 tokens, `MS_MAX_BATCH`), `mv` (matrix times one token), `attn` (block attention over the cache, with the sink) and `rt` (router scores).
 
 The shards and the cache region of the arena are wrapped as Metal buffers without copying and held in a residency set. Every weight page is touched once at startup, so the first prompt does not pay for page faults.
 
@@ -123,7 +123,7 @@ The GPU clocks down after about 2 s idle. With `--serve-stdio` and the GPU enabl
 Apple M4 Pro, 48 GB, High Power mode, 10 threads, measured 2026-12-02:
 
 - decode about 114 tok/s;
-- prompt processing on the GPU about 530 tok/s for a 300-token prompt and about 880 tok/s for a 2000-token prompt, which takes about 2.3 s;
+- prompt processing on the GPU about 600 tok/s for a 300-token prompt and about 900 tok/s for a 2000-token prompt, which takes about 2.2 s;
 - prompt processing on the CPU alone (`--no-gpu`) 142 tok/s;
 - first token over HTTP after about 0.66-0.70 s for a chat request of about 365 tokens, and about 0.56-0.62 s for a small tool-call request.
 
