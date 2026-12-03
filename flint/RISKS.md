@@ -47,6 +47,7 @@ To find a broken layer, run `build/forward_driver models/flint tests/fixtures 02
 - `SIGUSR1` does not wake an engine blocked waiting for a mask; answer the pending `N` with `C` too.
 - Sampling order: penalties, mask, logprobs, sampling. Penalty counts reset per request.
 - When the previous answer's reasoning is dropped from the history, prefix reuse must restore the saved sliding caches.
+- A cancel during decode keeps the caches. A cancel during prompt processing must drop the saved prompt unless the reused prefix covered it, since the full-attention caches past that prefix have been overwritten.
 - Prompt JSON uses `", "` and `": "` separators, unlike `JSON.stringify`. Check rendering byte for byte against `tests/fixtures/render/`.
 
 ## Constrained decoding
@@ -59,3 +60,5 @@ To find a broken layer, run `build/forward_driver models/flint tests/fixtures 02
 ## GPU
 
 Every kernel loop needs a fixed iteration bound, and no kernel may wait on memory the CPU writes after the dispatch starts. A kernel polling such a flag never sees the write and spins forever. It survives `kill -9` of its process and holds the GPU at 100% until logout or reboot; `ioreg -r -d 1 -c IOAccelerator | grep 'Device Utilization'` shows it.
+
+`_gpu_matmul4`, `_gpu_attn`, `_gpu_router` and `_gpu_wait` return nonzero on failure; check `w0` after each, as `src/model.S` does with `cbnz w0, gpu_fail`. A CPU step placed between `_gpu_commit` and `_gpu_wait` must not read the outputs of that buffer or write its inputs.

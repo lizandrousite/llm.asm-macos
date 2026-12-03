@@ -82,7 +82,7 @@ curl -s http://127.0.0.1:11600/v1/chat/completions -H 'content-type: application
 
 Every chat completion is constrained token by token by `server/grammar.mjs`. An assistant turn may open with reasoning in `<think>`, continues with text or with JSON as `response_format` asks, and ends with a stop token or with tool calls, as `tool_choice` allows. Tool names and argument keys must match exactly. For tools marked `strict: true`, argument values are checked against the schema and a call closes only after all `required` keys. Supported schema keywords: `type`, `properties`, `required`, `items`, `enum`, `const`, `anyOf`, `description`, `title`, `additionalProperties`. `GRAMMAR=off` turns the constraints off; `tool_choice` `required`, a named function, or a `response_format` other than `text` then return 400.
 
-The server drives `build/asm-llm --serve-stdio` through a line protocol (`src/serve.S`): a `G` request line, then `P`, one `T` line plus raw bytes per token and a closing `E` (or `X` on error); with constraints on, the engine asks `N` before each token and reads an `M` bitmask or a `C` cancel. `SIGUSR1` cancels. The engine keeps the caches of the last request and reuses them when the next prompt starts the same way.
+The server drives `build/asm-llm --serve-stdio` through a line protocol (`src/serve.S`): a `G` request line, then `P`, one `T` line plus raw bytes per token and a closing `E` (or `X` on error); with constraints on, the engine asks `N` before each token and reads an `M` bitmask or a `C` cancel. `SIGUSR1` cancels. The engine keeps the caches of the last request and reuses them when the next prompt starts the same way. A request cancelled during decode keeps them too; a cancel during prompt processing drops everything past the last snapshot, the sliding caches saved at the end of a prompt.
 
 ## How it works
 
@@ -106,9 +106,9 @@ Decode, one token per step, always runs on this path.
 
 The shards and the cache region of the arena are wrapped as Metal buffers without copying and held in a residency set. Every weight page is touched once at startup, so the first prompt does not pay for page faults.
 
-A prompt block goes to the GPU when at least 32 tokens remain, up to 2048 tokens per block. Per layer the GPU runs the projections, attention, the dense and expert MLPs and the router scores; the CPU pool runs the norms, RoPE, cache stores, residual adds, expert selection, gathering tokens by expert, and the weighted sum of expert outputs. Each stage is one command buffer, committed and waited on. A token whose 6th and 7th router scores are closer than 2^-8 is recomputed on the CPU, so expert choices match the CPU path.
+A prompt block goes to the GPU when at least 32 tokens remain, up to 2048 tokens per block. Per layer the GPU runs the projections, attention, the dense and expert MLPs and the router scores; the CPU pool runs the norms, RoPE, cache stores, residual adds, expert selection, gathering tokens by expert, and the weighted sum of expert outputs. Each stage is one command buffer. CPU steps that do not need a pending buffer run while it executes: the cache store under the o_proj buffer, top-k, grouping and gathering under the shared-expert gate/up buffer, and the shared-expert SiLU under the expert gate/up buffer. A token whose 6th and 7th router scores are closer than 2^-8 is recomputed on the CPU, so expert choices match the CPU path.
 
-If Metal setup fails, the engine prints `[asm-llm] gpu: disabled, ...` and stays on the CPU.
+If Metal setup fails, the engine prints `[asm-llm] gpu: disabled, ...` and stays on the CPU. If an encode call or a command buffer fails during a prompt, it prints `[asm-llm] gpu: dispatch failed` and exits.
 
 The GPU clocks down after about 2 s idle. With `--serve-stdio` and the GPU enabled, a background thread commits an empty command buffer every 500 ms for 60 s after startup and after each request (`WARM_PERIOD_US`, `WARM_MS` in `src/serve.S`), so the next prompt does not wait for the clocks to come back up.
 
@@ -123,7 +123,7 @@ The GPU clocks down after about 2 s idle. With `--serve-stdio` and the GPU enabl
 Apple M4 Pro, 48 GB, High Power mode, 10 threads, measured 2026-12-02:
 
 - decode about 114 tok/s;
-- prompt processing on the GPU about 530 tok/s for a 300-token prompt and about 840 tok/s for a 2000-token prompt, which takes about 2.4 s;
+- prompt processing on the GPU about 530 tok/s for a 300-token prompt and about 880 tok/s for a 2000-token prompt, which takes about 2.3 s;
 - prompt processing on the CPU alone (`--no-gpu`) 142 tok/s;
 - first token over HTTP after about 0.66-0.70 s for a chat request of about 365 tokens, and about 0.56-0.62 s for a small tool-call request.
 
@@ -165,7 +165,7 @@ From `libasmllm.a` it gets:
 - Attention over an fp16 cache: `_attn_block`, `_attn_merge`.
 - Sampling: `_sample_token`, `_apply_penalties`, `_apply_mask`, `_top_logprobs`.
 - Thread pool: `_pool_init`, `_pool_run`, `_pool_prof`.
-- Metal: `_gpu_init`, `_gpu_alloc`, `_gpu_begin`, `_gpu_matmul4`, `_gpu_attn`, `_gpu_router`, `_gpu_commit_wait`.
+- Metal: `_gpu_init`, `_gpu_alloc`, `_gpu_begin`, `_gpu_matmul4`, `_gpu_attn`, `_gpu_router`, `_gpu_commit`, `_gpu_wait`, `_gpu_commit_wait`.
 - Tokenizer: `_tok_load`, `_tok_encode`, `_tok_bytes`.
 
 ## Links

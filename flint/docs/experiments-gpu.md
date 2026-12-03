@@ -2,7 +2,7 @@
 
 Measured changes to the Metal path of the Flint engine. Current design: [../README.md](../README.md); CPU work: [experiments-cpu.md](experiments-cpu.md).
 
-Unless noted: Apple M4 Pro, 48 GB, High Power mode, 10 CPU threads. The GPU processes prompts only. On 2026-12-02 a 300-token prompt takes 569-577 ms (527 tok/s) and a 2000-token prompt 2.39 s (838 tok/s).
+Unless noted: Apple M4 Pro, 48 GB, High Power mode, 10 CPU threads. The GPU processes prompts only. On 2026-12-02 a 300-token prompt runs at 528 tok/s and a 2000-token prompt at 880 tok/s (about 2.27 s).
 
 ## Memory bandwidth
 
@@ -48,10 +48,15 @@ Dropped: half-precision inputs (0.1 s faster, but layer-5 error 2.84e-3, over th
 
 Kernel `rt` for router scores: stage 519 to 97 ms, prefill 719 to 838 tok/s. Kept. Where the 6th and 7th scores are closer than 2^-8 (3.3-4.0% of tokens), the token is recomputed on the CPU so expert choices match the CPU path exactly.
 
+## CPU steps under pending buffers
+
+`_gpu_commit` and `_gpu_wait` in `../lib/gpu.S` (`gcommit`, `gsync` in `src/model.S`) let the CPU work while a command buffer runs: the key/value cache store under the o_proj buffer, top-k, grouping and gathering under the shared-expert gate/up buffer, the shared-expert SiLU under the expert gate/up buffer. Prefill 844 to 880 tok/s on 2000 tokens (about 2.27 s), 520 to 528 on 300. Kept.
+
 ## Hardening
 
 - A cancel inside a GPU block is checked after every layer and stops within one layer (26 ms on an 1828-token prompt).
 - A 5000-token prompt with and without the GPU: logit cosine 0.99998, same top token, 6.4 s against 34.2 s (`long-5000` in `make check`).
+- The encode calls and `_gpu_wait` return nonzero on failure (a pointer outside every GPU buffer, a block product whose row count is not a multiple of 64, a failed command buffer); the engine then prints `[asm-llm] gpu: dispatch failed` and exits (`gpu_fail` in `src/model.S`).
 
 ## Long prompts, GPU against CPU
 
@@ -67,6 +72,10 @@ The top token is the same everywhere. The difference comes from routing: two exp
 ## Keep-warm between requests
 
 The GPU clocks down after about 2 s idle, and the next request pays about 200 ms. The serve loop commits an empty command buffer every 500 ms for 60 s after each request (`src/serve.S`). Time to first delta over HTTP: 659 ms best, 705 ms median for a chat request of about 365 tokens; 562 ms best, 621 ms median for a tool request. Kept.
+
+## Prompt cache after a cancel
+
+A request cancelled during decode keeps its caches (`Lcancel` in `src/serve.S`). The next request with the same 1828-token prefix took 80 ms of prompt processing instead of 2114 ms. A cancel during prompt processing still drops everything past the last snapshot. Kept.
 
 ## Persistent polling kernel: forbidden
 

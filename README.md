@@ -24,7 +24,7 @@ Qwen3-0.6B, 2026-11-30: decode 308.71 tok/s on 10 threads (256 new tokens); prom
 Flint, 10 threads, 2026-12-02:
 
 - decode about 114 tok/s;
-- prompt processing on the GPU about 530 tok/s for a 300-token prompt and about 840 tok/s for a 2000-token prompt, which takes about 2.4 s; 142 tok/s on the CPU alone;
+- prompt processing on the GPU about 530 tok/s for a 300-token prompt and about 880 tok/s for a 2000-token prompt, which takes about 2.3 s; 142 tok/s on the CPU alone;
 - first token over HTTP after about 0.66-0.70 s for a chat request of about 365 tokens, and after about 0.56-0.62 s for a small tool-call request.
 
 ## Experiments

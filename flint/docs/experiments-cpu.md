@@ -54,9 +54,22 @@ Prompts processed in blocks of 8 tokens (`MAX_BLOCK` in `src/defs.h`) with batch
 - Router product with job chunk 2 instead of 8 and four accumulators: 0.464 to 0.372 ms per token, decode 113.9 to 114.8 tok/s (within noise). Kept. Sharing input loads across 4 rows (0.52 ms) and prefetching (0.46-0.55 ms) were worse.
 - Activation quantization on the thread pool: 111.0 against 114.7 tok/s, because the product stages grew by the same amount. Reverted.
 - A pool round trip costs 0.45 us, at most 0.25% of a token; not worth removing.
+- Workers prefetching the next stage's weights: 113.83 to 114.03 tok/s with 4 cache lines, 111.04 with 16. Reverted.
+- Sending the grammar-mask request before the forward pass: constrained decode 8.693 to 8.587 ms per token; the mask costs about 0.19 ms per token. Reverted.
 
 Decode on the CPU is now close to its limit, about 115 tok/s.
 
 ## Shared kernel library
 
 The model-independent kernels (matrix products, attention, vector math, sampling, thread pool, Metal host, tokenizer) moved from `src/` into `../lib/` and are linked as a static library. No speed change; 24 unit tests in `../lib/tests/`. Kept.
+
+## Tokenizer
+
+BPE merging in `../lib/tokenizer.S` keeps the symbols of a piece in a linked list and the candidate pairs in a min-heap ordered by merge rank, then position; a popped pair whose rank no longer matches its neighbours is skipped. Added tokens are tried only at bytes that begin one of them, looked up in a 256-bit first-byte table built at load. Time beyond startup:
+
+- 100 KB of one repeated letter: 4600 to 10 ms;
+- 100 KB of random lowercase letters: 11700 to 13 ms;
+- 20 KB of Han text: 166 to 2.6 ms;
+- 120 KB of English chat text: 12.0 to 6.7 ms.
+
+Token ids unchanged. Kept.
