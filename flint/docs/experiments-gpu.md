@@ -2,7 +2,7 @@
 
 Measured changes to the Metal path of the Flint engine. Current design: [../README.md](../README.md); CPU work: [experiments-cpu.md](experiments-cpu.md).
 
-Unless noted: Apple M4 Pro, 48 GB, High Power mode, 10 CPU threads. The GPU processes prompts only. On 2026-12-02 a 300-token prompt runs at 528 tok/s and a 2000-token prompt at 880 tok/s (about 2.27 s).
+Unless noted: Apple M4 Pro, 48 GB, High Power mode, 10 CPU threads. The GPU processes prompts only. On 2026-12-02 a 300-token prompt takes 502 ms (about 600 tok/s) and a 2000-token prompt runs at 900 tok/s (about 2.22 s).
 
 ## Memory bandwidth
 
@@ -52,11 +52,21 @@ Kernel `rt` for router scores: stage 519 to 97 ms, prefill 719 to 838 tok/s. Kep
 
 `_gpu_commit` and `_gpu_wait` in `../lib/gpu.S` (`gcommit`, `gsync` in `src/model.S`) let the CPU work while a command buffer runs: the key/value cache store under the o_proj buffer, top-k, grouping and gathering under the shared-expert gate/up buffer, the shared-expert SiLU under the expert gate/up buffer. Prefill 844 to 880 tok/s on 2000 tokens (about 2.27 s), 520 to 528 on 300. Kept.
 
+## Small token batches
+
+On a 300-token prompt the expert products took 296 of 546 ms: 30.3k dispatches with a median of 5 tokens per expert. Kernel `mm` stages weights once per 64-by-32 tile whatever the token count.
+
+Kernel `ms` takes 2 to 16 tokens (`MS_MAX_BATCH` in `../lib/gpu.S`); `mv` still takes one token and `mm` larger blocks. It uses no threadgroup memory and no barriers: each simdgroup computes 8 rows and dequantizes the 4-bit weights straight into 8-by-8 matrix registers. A 300-token prompt went from 565 to 502 ms, a 2000-token prompt from 884 to 900 tok/s (about 2.22 s). Kept.
+
+Upper bound tried: 8 gave 503.5 ms and 894 tok/s, 16 gave 503.8 ms and 898 tok/s, 32 gave 512.6 ms and 897 tok/s. Dropped: 32 rows per simdgroup (650 ms on 300 tokens).
+
+`gpu_driver` (`make gputest`) checks token counts 1, 2, 7, 8, 9, 31, 32, 64 and 256.
+
 ## Hardening
 
 - A cancel inside a GPU block is checked after every layer and stops within one layer (26 ms on an 1828-token prompt).
 - A 5000-token prompt with and without the GPU: logit cosine 0.99998, same top token, 6.4 s against 34.2 s (`long-5000` in `make check`).
-- The encode calls and `_gpu_wait` return nonzero on failure (a pointer outside every GPU buffer, a block product whose row count is not a multiple of 64, a failed command buffer); the engine then prints `[asm-llm] gpu: dispatch failed` and exits (`gpu_fail` in `src/model.S`).
+- The encode calls and `_gpu_wait` return nonzero on failure (a pointer outside every GPU buffer, a block product whose row count is not a multiple of 64, a small-batch product whose input size is not a multiple of 64 or is above 8192, a failed command buffer); the engine then prints `[asm-llm] gpu: dispatch failed` and exits (`gpu_fail` in `src/model.S`).
 
 ## Long prompts, GPU against CPU
 
