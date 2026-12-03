@@ -31,18 +31,20 @@
 #define G_MV 24
 #define G_AT 32
 #define G_RT 40
-#define G_CB 48
-#define G_ENC 56
-#define G_POOL 64
-#define G_NBUF 72
-#define G_SEL 80
-#define G_RSET 272
-#define G_BUFS 280
+#define G_MS 48
+#define G_CB 56
+#define G_ENC 64
+#define G_POOL 72
+#define G_NBUF 80
+#define G_SEL 88
+#define G_RSET 280
+#define G_BUFS 288
 #define BUF_ENTRY 24
 #define MAX_BUFS 64
 #define G_SIZE (G_BUFS + BUF_ENTRY * MAX_BUFS)
 
 #define MV_MAX_BATCH 1
+#define MS_MAX_BATCH 16
 #define DISPATCH_CONCURRENT 1
 #define PROT_RW 3
 #define MAP_ANON_PRIVATE 0x1002
@@ -86,6 +88,7 @@ kernel_names:
     .asciz  "mv"
     .asciz  "attn"
     .asciz  "rt"
+    .asciz  "ms"
 metal_src:
     .incbin "gpu.metal"
     .byte   0
@@ -265,7 +268,7 @@ Linit_sel_done:
     cbz     x0, Linit_compile
     load_address x21, kernel_names
     add     x22, x19, #G_MM
-    mov     x23, #4
+    mov     x23, #5
 Linit_pipe:
     mov     x0, x21
     bl      Lnsstr
@@ -491,6 +494,8 @@ _gpu_matmul4:
     cmp     x22, #MV_MAX_BATCH
     b.ls    Lmm_mv
     mov     w0, #1
+    cmp     x22, #MS_MAX_BATCH
+    b.ls    Lmm_ms
     tst     x21, #63
     b.ne    Lmm_ret
     add     x8, x21, #63
@@ -509,6 +514,19 @@ Lmm_mv:
     mov     x8, #256
     str     x8, [sp, #MM_THREADS]
     ldr     x2, [x19, #G_MV]
+    b       Lmm_pso
+Lmm_ms:
+    ldr     w8, [sp, #MM_PARAMS + 4]
+    tst     x8, #63
+    b.ne    Lmm_ret
+    cmp     x8, #8192
+    b.hi    Lmm_ret
+    add     x8, x21, #31
+    lsr     x8, x8, #5
+    str     x8, [sp, #MM_GRID]
+    mov     x8, #128
+    str     x8, [sp, #MM_THREADS]
+    ldr     x2, [x19, #G_MS]
 Lmm_pso:
     mov     x20, #5
     add     x21, sp, #MM_PARAMS
